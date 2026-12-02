@@ -2033,6 +2033,8 @@ const KPA = {
     },
     h310: "§ 4.1.5: Ved tiltak i hensynssone ras og skred (H310) må det dokumenteres at sikkerheten er ivaretatt etter TEK17 kap. 7.",
     extra: ["Parkering: 3 plasser per enebolig (§ 2.5.3).", "Garasje/uthus maks 50 m² grunnflate i én etasje (§ 3.1.1)."],
+    pPlass: 3,
+    kunEnebolig: !0,
   },
   3905: {
     navn: "Tønsberg",
@@ -2257,7 +2259,7 @@ function compute() {
   typologies();
 }
 
-function placeIn(e, t, n, ang, minA) {
+function placeIn(e, t, n, ang, minA, tgt) {
   const r = D.plot;
   if (e && D.maxBYA > 40) {
     const a = P2(e),
@@ -2280,8 +2282,10 @@ function placeIn(e, t, n, ang, minA) {
     for (let e = o[0]; e <= o[2]; e += d)
       for (let t = o[1]; t <= o[3]; t += d)
         inPolys([e, t], a) && m.push([e, t]);
+    const ti = tgt ? tgt[0] : i,
+      tl = tgt ? tgt[1] : l;
     m.sort(
-      (e, t) => Math.hypot(e[0] - i, e[1] - l) - Math.hypot(t[0] - i, t[1] - l),
+      (e, t) => Math.hypot(e[0] - ti, e[1] - tl) - Math.hypot(t[0] - ti, t[1] - tl),
     );
     e: for (const e of [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.42]) {
       const r = n * e;
@@ -2460,6 +2464,8 @@ function typologies() {
   D.verdict = { lvl: c, title: d, txt: m };
 }
 function render(e) {
+  TFW.open && closeTF();
+  R3 && (R3.stop(), (R3 = null));
   const t = D.F,
     n = D.p,
     r = adkomst(),
@@ -2470,7 +2476,7 @@ function render(e) {
       year: "numeric",
     }),
     o = (D.mainPlan && D.mainPlan.name, t.nve.filter((e) => 0 === e.dist));
-  ((a.innerHTML = `\n  <div class="rhead"><div><div class="meta">Mulighetsstudie · ${esc(s)}</div><h1>${esc(n.adresse || n.kommunenavn + " " + n.gnr + "/" + n.bnr)}</h1>\n    <div class="meta">${esc(n.kommunenavn || "")} kommune · gnr. ${n.gnr} bnr. ${n.bnr}${n.fnr ? " fnr. " + n.fnr : ""} · kommunenr. ${esc(n.knr)} · <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0">Se eiendom</a> · <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}">Norgeskart</a></div></div>\n    <div class="act"><button class="btn" id="bLink">Kopier lenke</button><button class="btn" id="bPrint">Skriv ut / PDF</button><button class="btn" id="bNew">Ny analyse</button></div></div>\n  <div class="verdict ${"ok" === D.verdict.lvl ? "" : D.verdict.lvl}"><div><b>${esc(D.verdict.title)}</b><p>${esc(D.verdict.txt)}</p></div></div>\n  <div class="tiles">\n    <div class="tile"><div class="l">Tomteareal</div><div class="v">${fmt(D.area)} m²</div><div class="s">Fra matrikkelen</div></div>\n    <div class="tile"><div class="l">Formål</div><div class="v" style="font-size:16px">${esc(D.main ? D.main.name : "Ukjent")}</div><div class="s">${D.regulert ? "Reguleringsplan" : D.mainPlan ? "Kommuneplan" : "Ingen plan"}${D.main && D.main.felt ? " · felt " + esc(D.main.felt) : ""}</div></div>\n    <div class="tile"><div class="l">Utnyttelse</div><div class="v">${null != D.params.bya && !D.params.byaM2 ? fmt(D.params.bya) + " % BYA" : null != D.params.byaM2 ? fmt(D.params.byaM2) + " m² BYA" : "–"}${D.params.byaMax ? `<span style="font-size:14px;color:var(--muted)"> · maks ${fmt(D.params.byaMax)} m²</span>` : ""}</div><div class="s">${"plan" === D.bya.src ? "Fra reguleringsplanen (plandata)" : "kpa" === D.bya.src ? "Kommuneplanen " + esc(D.kommune ? D.kommune.navn : "") + (D.rule && D.rule.ref ? " " + esc(D.rule.ref) : "") : "best" === D.bya.src ? "Fra planbestemmelsene" : "manuell" === D.bya.src ? "Justert manuelt" : "Antatt – sjekk bestemmelsene"}</div></div>\n    <div class="tile"><div class="l">Gesims / møne</div><div class="v">${fm1(D.params.gesims)} m / ${fm1(D.params.mone)} m</div><div class="s">${"kpa" === D.psrc.gesims || "kpa" === D.psrc.mone ? "Kommuneplanen " + esc(D.kommune.navn) : "best" === D.bya.src || "manuell" === D.bya.src ? "Fra bestemmelser / manuelt" : "Standard – sjekk bestemmelsene"}</div></div>\n    <div class="tile"><div class="l">Byggbart areal</div><div class="v">${fmt(D.bygA)} m²</div><div class="s">${D.bygBaseA && !D.dispOnly && D.lnfA > 20 ? `Byggeformål ${fmt(D.bygBaseA)} m² · ` : ""}Maks BYA ca. ${fmt(D.maxBYA)} m²</div></div>\n    <div class="tile"><div class="l">Vei</div><div class="v" style="font-size:16px">${r ? esc(VEGKAT[r.cat] || "Vei") : "Ingen funnet"}</div><div class="s">${r ? esc(r.name || roadRef(r)) + " · " + fmt(r.dist, 1) + " m" : "innen 70 m"}</div></div>\n    <div class="tile"><div class="l">Faresoner</div><div class="v">${o.length ? o.length + " treff" : "Ingen"}</div><div class="s">${o.length ? esc([...new Set(o.map((e) => ("flom" === e.kind ? "flom" : "kvikk" === e.kind ? "kvikkleire" : "skred")))].join(", ")) : "på tomten (NVE)"}</div></div>\n    ${D.T ? `<div class="tile"><div class="l">Terreng på tomten</div><div class="v">kote ${fmt(plotZ().min, 1)}–${fmt(plotZ().max, 1)}</div><div class="s">Høydeforskjell ${fmt(plotZ().max - plotZ().min, 1)} m · ${plotSlope().pct < 2 ? "flatt" : "fall ca. " + fmt(plotSlope().pct) + " % mot " + plotSlope().dir}</div></div>` : ""}\n    ${D.F.los ? `<div class="tile"><div class="l">Grunn</div><div class="v" style="font-size:16px">${esc(D.F.los.type)}</div><div class="s">Løsmassekart (NGU)</div></div>` : ""}\n  </div>\n\n  <section class="s" id="sKart"><h2><span class="n">01</span>Situasjonskart</h2><p class="lead">Grønt skravert felt er byggbart areal: den delen av tomten som ligger i byggeformål (gult) etter avstand til nabogrense, vei og faresoner. LNF og andre formål er holdt utenfor. Klikk i kartet for detaljer. Dra for å flytte, scroll for å zoome.</p>\n    ${toolsHTML()}\n    <div class="panel mapwrap" style="border-top-left-radius:0;border-top-right-radius:0"><div style="position:relative"><svg id="map"></svg><div class="maphint noprint" id="mapHint" style="display:none"></div><div class="mapbtns noprint"><button id="zIn" title="Zoom inn">+</button><button id="zOut" title="Zoom ut">−</button><button id="zRes" title="Tilbakestill">⤢</button></div></div>\n    <div class="side"><h4>Tegnforklaring</h4><div id="legend"></div><div id="lotSide"></div><div id="info"><span style="color:var(--muted)">Klikk på et område i kartet.</span></div></div></div>\n    ${regelHTML()}</section>\n\n  <section class="s" id="sTf"><h2><span class="n">02</span>Testfit – tomter og eneboliger</h2><p class="lead">Velg hvor mange tomter dere ønsker. Verktøyet prøver flere delingsmønstre, plasserer eneboliger innenfor byggbart areal og maks BYA, og sjekker hver tomt mot kommuneplanen. Velg et forslag for å se det i kartet og i 3D. Delelinjene kan også dras i kartet.</p>${tfHTML()}</section>\n\n  <section class="s"><h2><span class="n">03</span>3D-kart</h2><p class="lead">Terreng fra laserdata (hoydedata.no) for et større område rundt tomten, med flyfoto, kart eller plankart drapert over. Byggbart areal, fradeling og tillatt byggehøyde vises i 3D. Dra for å rotere, høyreklikk og dra for å flytte, scroll for å zoome.</p>\n    <div class="panel" id="p3d"><div class="tools3 noprint"><div class="seg" id="t3bg"><button data-v="foto">Flyfoto</button><button data-v="kart">Kart</button><button data-v="plan">Plankart</button><button data-v="terreng">Terreng</button></div><label class="ck"><input type="checkbox" id="t3vol"> Tillatt byggehøyde</label><label class="ck"><input type="checkbox" id="t3house" ${D.showHouse ? "checked" : ""}> Husforslag</label><span class="sp"></span><div class="seg" id="t3cam"><button data-v="persp">Perspektiv</button><button data-v="top">Ovenfra</button><button data-v="s">Fra sør</button><button data-v="spin">Rotér</button></div><button class="btn sm" id="t3png" title="Last ned bilde">Bilde</button><button class="btn sm" id="t3fs" title="Fullskjerm">⤢</button></div><canvas id="three"></canvas>\n      <div class="sunbar noprint"><span>Sol og skygge</span><select id="sDate"><option value="80">21. mars</option><option value="172" selected>21. juni</option><option value="264">21. september</option><option value="355">21. desember</option></select>\n      <input type="range" id="sHour" min="5" max="22" step="0.25" value="15"><b id="sLbl"></b></div>\n      <div class="cap" id="cap3d">Laster 3D …</div></div></section>\n\n  <section class="s"><h2><span class="n">04</span>Mulighet</h2><p class="lead">Forslag til hva som kan bygges, beregnet fra tomteareal, utnyttelse og avstandskrav. Juster forutsetningene hvis planbestemmelsene sier noe annet.</p>\n    <div class="params noprint">\n      <label>BYA %<input type="number" id="pBya" value="${D.params.bya ?? ""}" step="1" min="0" max="100"></label>\n      <label>eller maks BYA m²<input type="number" id="pByaM2" value="${D.params.byaM2 ?? ""}" step="5" min="0"></label>\n      <label>Tak BYA m²<input type="number" id="pByaMax" value="${D.params.byaMax ?? ""}" step="5" min="0" placeholder="ingen"></label>\n      <label>Avstand nabogrense (m)<input type="number" id="pNabo" value="${D.params.nabo}" step="0.5" min="0"></label>\n      <label>Maks gesims (m)<input type="number" id="pGes" value="${D.params.gesims}" step="0.5"></label>\n      <label>Maks møne (m)<input type="number" id="pMone" value="${D.params.mone}" step="0.5"></label>\n      <label>Min. tomt ved deling (m²)<input type="number" id="pMin" value="${D.params.minTomt ?? ""}" step="50"></label>\n      <label>Nye tomter uten plan<input type="number" id="pNy" value="${D.params.nyeTomter ?? ""}" step="1" min="0" placeholder="ukjent"></label>\n      <label>&nbsp;<button class="btn dark" id="pApply">Beregn på nytt</button></label></div>\n    <div class="bestem noprint"><div><b>Planbestemmelser</b><span>Last opp bestemmelsene som PDF, eller lim inn teksten. Verktøyet finner utnyttelse, høyder, takvinkel og avstander og fyller inn feltene over.</span></div>\n      <div class="bbtn"><label class="btn">Velg PDF<input type="file" id="bFile" accept=".pdf,.txt" hidden></label><button class="btn" id="bPaste">Lim inn tekst</button></div>\n      <textarea id="bText" placeholder="Lim inn planbestemmelsene her …" style="display:none"></textarea><div id="bRes"></div></div>\n    <div class="cards" id="typ"></div></section>\n\n  <section class="s"><h2><span class="n">05</span>Plangrunnlag</h2><p class="lead">Fra nasjonal arealplanbase (DiBK). Planbestemmelsene må leses i kommunens planinnsyn: der står krav til høyder, takform, utnyttelse og avstander.</p>\n    <div class="panel"><table class="t"><tr><th>Plan</th><th>Type</th><th>Ikrafttredelse</th><th>Andel av tomt</th></tr>${
+  ((a.innerHTML = `\n  <div class="rhead"><div><div class="meta">Mulighetsstudie · ${esc(s)}</div><h1>${esc(n.adresse || n.kommunenavn + " " + n.gnr + "/" + n.bnr)}</h1>\n    <div class="meta">${esc(n.kommunenavn || "")} kommune · gnr. ${n.gnr} bnr. ${n.bnr}${n.fnr ? " fnr. " + n.fnr : ""} · kommunenr. ${esc(n.knr)} · <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0">Se eiendom</a> · <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}">Norgeskart</a></div></div>\n    <div class="act"><button class="btn" id="bLink">Kopier lenke</button><button class="btn" id="bPrint">Skriv ut / PDF</button><button class="btn" id="bNew">Ny analyse</button></div></div>\n  <div class="verdict ${"ok" === D.verdict.lvl ? "" : D.verdict.lvl}"><div><b>${esc(D.verdict.title)}</b><p>${esc(D.verdict.txt)}</p></div></div>\n  ${keyTilesHTML(r, o)}\n  <section class="s" id="sTf"><div id="tfTeaser"></div></section>\n  <div class="tiles oldtiles" hidden>\n    <div class="tile"><div class="l">Tomteareal</div><div class="v">${fmt(D.area)} m²</div><div class="s">Fra matrikkelen</div></div>\n    <div class="tile"><div class="l">Formål</div><div class="v" style="font-size:16px">${esc(D.main ? D.main.name : "Ukjent")}</div><div class="s">${D.regulert ? "Reguleringsplan" : D.mainPlan ? "Kommuneplan" : "Ingen plan"}${D.main && D.main.felt ? " · felt " + esc(D.main.felt) : ""}</div></div>\n    <div class="tile"><div class="l">Utnyttelse</div><div class="v">${null != D.params.bya && !D.params.byaM2 ? fmt(D.params.bya) + " % BYA" : null != D.params.byaM2 ? fmt(D.params.byaM2) + " m² BYA" : "–"}${D.params.byaMax ? `<span style="font-size:14px;color:var(--muted)"> · maks ${fmt(D.params.byaMax)} m²</span>` : ""}</div><div class="s">${"plan" === D.bya.src ? "Fra reguleringsplanen (plandata)" : "kpa" === D.bya.src ? "Kommuneplanen " + esc(D.kommune ? D.kommune.navn : "") + (D.rule && D.rule.ref ? " " + esc(D.rule.ref) : "") : "best" === D.bya.src ? "Fra planbestemmelsene" : "manuell" === D.bya.src ? "Justert manuelt" : "Antatt – sjekk bestemmelsene"}</div></div>\n    <div class="tile"><div class="l">Gesims / møne</div><div class="v">${fm1(D.params.gesims)} m / ${fm1(D.params.mone)} m</div><div class="s">${"kpa" === D.psrc.gesims || "kpa" === D.psrc.mone ? "Kommuneplanen " + esc(D.kommune.navn) : "best" === D.bya.src || "manuell" === D.bya.src ? "Fra bestemmelser / manuelt" : "Standard – sjekk bestemmelsene"}</div></div>\n    <div class="tile"><div class="l">Byggbart areal</div><div class="v">${fmt(D.bygA)} m²</div><div class="s">${D.bygBaseA && !D.dispOnly && D.lnfA > 20 ? `Byggeformål ${fmt(D.bygBaseA)} m² · ` : ""}Maks BYA ca. ${fmt(D.maxBYA)} m²</div></div>\n    <div class="tile"><div class="l">Vei</div><div class="v" style="font-size:16px">${r ? esc(VEGKAT[r.cat] || "Vei") : "Ingen funnet"}</div><div class="s">${r ? esc(r.name || roadRef(r)) + " · " + fmt(r.dist, 1) + " m" : "innen 70 m"}</div></div>\n    <div class="tile"><div class="l">Faresoner</div><div class="v">${o.length ? o.length + " treff" : "Ingen"}</div><div class="s">${o.length ? esc([...new Set(o.map((e) => ("flom" === e.kind ? "flom" : "kvikk" === e.kind ? "kvikkleire" : "skred")))].join(", ")) : "på tomten (NVE)"}</div></div>\n    ${D.T ? `<div class="tile"><div class="l">Terreng på tomten</div><div class="v">kote ${fmt(plotZ().min, 1)}–${fmt(plotZ().max, 1)}</div><div class="s">Høydeforskjell ${fmt(plotZ().max - plotZ().min, 1)} m · ${plotSlope().pct < 2 ? "flatt" : "fall ca. " + fmt(plotSlope().pct) + " % mot " + plotSlope().dir}</div></div>` : ""}\n    ${D.F.los ? `<div class="tile"><div class="l">Grunn</div><div class="v" style="font-size:16px">${esc(D.F.los.type)}</div><div class="s">Løsmassekart (NGU)</div></div>` : ""}\n  </div>\n\n  <section class="s" id="sKart"><h2>Situasjonskart</h2><p class="lead">Grønt felt = der du kan bygge. Klikk på noe i kartet for detaljer.</p>\n    ${toolsHTML()}\n    <div class="panel mapwrap" style="border-top-left-radius:0;border-top-right-radius:0"><div style="position:relative"><svg id="map"></svg><div class="maphint noprint" id="mapHint" style="display:none"></div><div class="mapbtns noprint"><button id="zIn" title="Zoom inn">+</button><button id="zOut" title="Zoom ut">−</button><button id="zRes" title="Tilbakestill">⤢</button></div></div>\n    <div class="side"><div id="info"><span style="color:var(--muted)">Klikk på et område i kartet for å se hva det er.</span></div><div id="lotSide"></div><details class="leg"><summary>Tegnforklaring</summary><div id="legend"></div></details></div></div></section>\n\n  <section class="s" data-k="regler"><h2>Bestemmelser lagt til grunn</h2>${regelHTML()}</section>\n\n  <section class="s"><h2><span class="n">03</span>3D-kart</h2><p class="lead">Terreng fra laserdata (hoydedata.no) for et større område rundt tomten, med flyfoto, kart eller plankart drapert over. Byggbart areal, fradeling og tillatt byggehøyde vises i 3D. Dra for å rotere, høyreklikk og dra for å flytte, scroll for å zoome.</p>\n    <div class="panel" id="p3d"><div class="tools3 noprint"><div class="seg" id="t3bg"><button data-v="foto">Flyfoto</button><button data-v="kart">Kart</button><button data-v="plan">Plankart</button><button data-v="terreng">Terreng</button></div><label class="ck"><input type="checkbox" id="t3vol"> Tillatt byggehøyde</label><label class="ck"><input type="checkbox" id="t3house" ${D.showHouse ? "checked" : ""}> Husforslag</label><span class="sp"></span><div class="seg" id="t3cam"><button data-v="persp">Perspektiv</button><button data-v="top">Ovenfra</button><button data-v="s">Fra sør</button><button data-v="spin">Rotér</button></div><button class="btn sm" id="t3png" title="Last ned bilde">Bilde</button><button class="btn sm" id="t3fs" title="Fullskjerm">⤢</button></div><canvas id="three"></canvas>\n      <div class="sunbar noprint"><span>Sol og skygge</span><select id="sDate"><option value="80">21. mars</option><option value="172" selected>21. juni</option><option value="264">21. september</option><option value="355">21. desember</option></select>\n      <input type="range" id="sHour" min="5" max="22" step="0.25" value="15"><b id="sLbl"></b></div>\n      <div class="cap" id="cap3d">Laster 3D …</div></div></section>\n\n  <section class="s"><h2><span class="n">04</span>Mulighet</h2><p class="lead">Forslag til hva som kan bygges, beregnet fra tomteareal, utnyttelse og avstandskrav. Juster forutsetningene hvis planbestemmelsene sier noe annet.</p>\n    <div class="params noprint">\n      <label>BYA %<input type="number" id="pBya" value="${D.params.bya ?? ""}" step="1" min="0" max="100"></label>\n      <label>eller maks BYA m²<input type="number" id="pByaM2" value="${D.params.byaM2 ?? ""}" step="5" min="0"></label>\n      <label>Tak BYA m²<input type="number" id="pByaMax" value="${D.params.byaMax ?? ""}" step="5" min="0" placeholder="ingen"></label>\n      <label>Avstand nabogrense (m)<input type="number" id="pNabo" value="${D.params.nabo}" step="0.5" min="0"></label>\n      <label>Maks gesims (m)<input type="number" id="pGes" value="${D.params.gesims}" step="0.5"></label>\n      <label>Maks møne (m)<input type="number" id="pMone" value="${D.params.mone}" step="0.5"></label>\n      <label>Min. tomt ved deling (m²)<input type="number" id="pMin" value="${D.params.minTomt ?? ""}" step="50"></label>\n      <label>Nye tomter uten plan<input type="number" id="pNy" value="${D.params.nyeTomter ?? ""}" step="1" min="0" placeholder="ukjent"></label>\n      <label>&nbsp;<button class="btn dark" id="pApply">Beregn på nytt</button></label></div>\n    <div class="bestem noprint"><div><b>Planbestemmelser</b><span>Last opp bestemmelsene som PDF, eller lim inn teksten. Verktøyet finner utnyttelse, høyder, takvinkel og avstander og fyller inn feltene over.</span></div>\n      <div class="bbtn"><label class="btn">Velg PDF<input type="file" id="bFile" accept=".pdf,.txt" hidden></label><button class="btn" id="bPaste">Lim inn tekst</button></div>\n      <textarea id="bText" placeholder="Lim inn planbestemmelsene her …" style="display:none"></textarea><div id="bRes"></div></div>\n    <div class="cards" id="typ"></div></section>\n\n  <section class="s"><h2><span class="n">05</span>Plangrunnlag</h2><p class="lead">Fra nasjonal arealplanbase (DiBK). Planbestemmelsene må leses i kommunens planinnsyn: der står krav til høyder, takform, utnyttelse og avstander.</p>\n    <div class="panel"><table class="t"><tr><th>Plan</th><th>Type</th><th>Ikrafttredelse</th><th>Andel av tomt</th></tr>${
     t.plans.length
       ? t.plans
           .sort((e, t) => (e.kind > t.kind ? -1 : 1) || t.share - e.share)
@@ -2597,9 +2603,9 @@ function render(e) {
     drawMap(e),
     wireTools(),
     renderLotSide(),
-    wireTF(),
-    renderLotSec(),
-    init3D());
+    renderTFTeaser(),
+    accordionize(),
+    mapHint());
 }
 function plotSlope() {
   if (D._ps) return D._ps;
@@ -3666,9 +3672,164 @@ function tfDefaults() {
     fp: 0,
     garasje: !0,
     keep: !0,
+    type: "ene",
+    plan: "gjeldende",
+    pPlass: (D.kommune && D.kommune.pPlass) || 2,
   };
   return D.tf;
 }
+// ===== Tomteplan: avkjørsel fra vei, parkering, garasje og bolig =====
+const BOLIGTYPE = {
+  ene: { navn: "Enebolig", u: 1, max1: 200, max2: 150 },
+  utleie: { navn: "Enebolig med utleiedel", u: 2, max1: 220, max2: 170 },
+  tomanns: { navn: "Tomannsbolig", u: 2, max1: 280, max2: 220 },
+};
+const fpoly = (rc) => turf.polygon([rc.concat([rc[0]]).map(LL)]);
+function parkReq(tf) {
+  const b = tf.pPlass || 2,
+    t = tf.type || "ene";
+  return "ene" === t ? b : "utleie" === t ? b + 1 : 2 * b;
+}
+// finn punktet der tomten møter veien (E) og veikanten (R)
+function lotAccess(l) {
+  const roads = D.F.roads.filter((r) => r.geom);
+  if (!roads.length) return null;
+  let ring;
+  try {
+    const rs = rings(l.g).filter((p) => p[0] && p[0].length >= 4).sort((a, b) => Geo.area(turf.polygon([b[0]])) - Geo.area(turf.polygon([a[0]])));
+    ring = turf.lineString(rs[0][0]);
+  } catch (e) {
+    return null;
+  }
+  const cen = turf.centroid(l.g);
+  let best = null;
+  roads.forEach((r) => {
+    try {
+      const R0 = turf.nearestPointOnLine(r.geom, cen, { units: "meters" }),
+        E = turf.nearestPointOnLine(ring, R0, { units: "meters" }),
+        R = turf.nearestPointOnLine(r.geom, E, { units: "meters" }),
+        d = R.properties.dist;
+      (!best || d < best.d - 2 || (Math.abs(d - best.d) < 2 && "P" !== r.cat && "P" === best.road.cat)) &&
+        (best = { E: L(E.geometry.coordinates), R: L(R.geometry.coordinates), d, road: r });
+    } catch (e) {}
+  });
+  if (!best) return null;
+  // veikant: 2,5 m fra senterlinja mot tomten
+  const v = [best.E[0] - best.R[0], best.E[1] - best.R[1]],
+    n = Math.hypot(...v);
+  best.Re = n > 0.1 ? [best.R[0] + (v[0] / n) * Math.min(2.5, n), best.R[1] + (v[1] / n) * Math.min(2.5, n)] : best.R;
+  best.ang = n > 0.1 ? Math.atan2(v[1], v[0]) : D.lotAng || 0;
+  return best;
+}
+function sitePlan(l, tf) {
+  const T = BOLIGTYPE[tf.type || "ene"],
+    req = parkReq(tf),
+    acc = lotAccess(l);
+  l.acc = acc;
+  l.req = req;
+  l.gar = l.pad = l.prop = l.drive = null;
+  const inward = (p, d) => {
+    const c = L(labelPt(l.g)),
+      v = [c[0] - p[0], c[1] - p[1]],
+      n = Math.hypot(...v) || 1;
+    return [p[0] + (v[0] / n) * d, p[1] + (v[1] / n) * d];
+  };
+  const tgt = acc ? inward(acc.E, 4) : null,
+    ang = acc ? acc.ang : D.lotAng,
+    base = D.bygBase && !D.dispOnly ? D.bygBase : D.plot,
+    Gp = Geo.inter(Geo.buffer(l.g, -1), base);
+  let used = null;
+  D.prop = null;
+  if (tf.garasje && Gp) {
+    placeIn(Gp, !1, 36, ang, 30, acc ? acc.E : tgt);
+    D.prop && ((l.gar = D.prop), (used = fpoly(l.gar.rc)));
+  }
+  const unc = Math.max(0, req - (l.gar ? 2 : 0));
+  if (unc > 0 && Gp) {
+    const reg = used ? Geo.diff(Gp, Geo.buffer(used, 0.3)) : Gp;
+    D.prop = null;
+    reg && placeIn(reg, !1, 12.5 * unc, ang, 11, acc ? inward(acc.E, 2) : tgt);
+    D.prop && ((l.pad = D.prop), (l.pad.n = unc), (used = used ? Geo.union([used, fpoly(l.pad.rc)]) : fpoly(l.pad.rc)));
+  }
+  l.parkBYA = (l.gar ? l.gar.area : 0) + 18 * (l.pad ? l.pad.n : unc);
+  const cap = l.maxBYA - l.parkBYA,
+    want = tf.fp > 0 ? Math.min(tf.fp, cap) : Math.min(cap, 2 === tf.etg ? T.max2 : T.max1);
+  if (want < 40) return void (l.noRoom = "Maks BYA går med til parkering");
+  let H = l.byg;
+  used && H && (H = Geo.diff(H, Geo.buffer(used, 1.5)));
+  if (acc && H) {
+    const dl = turf.lineString([acc.Re, acc.E, l.pad ? l.pad.c : l.gar ? l.gar.c : acc.E].map(LL));
+    H = Geo.diff(H, Geo.buffer(dl, 2.2));
+  }
+  D.prop = null;
+  H && placeIn(H, !1, want, D.lotAng, 35, l.pad ? l.pad.c : l.gar ? l.gar.c : tgt);
+  if (!D.prop) {
+    // prøv uten hensyn til parkeringen
+    D.prop = null;
+    placeIn(l.byg, !1, want, D.lotAng, 35, tgt);
+    D.prop && (l.parkClash = !0);
+  }
+  if (!D.prop) return;
+  finishProp();
+  l.prop = D.prop;
+  l.prop.etg = tf.etg;
+  l.prop.type = tf.type || "ene";
+  l.prop.u = T.u;
+}
+function computeDrive(l) {
+  const acc = l.acc || lotAccess(l);
+  l.acc = acc;
+  l.drive = null;
+  if (!acc) return;
+  const tgt = l.pad || l.gar || l.prop;
+  if (!tgt) return;
+  let P;
+  try {
+    P = L(turf.nearestPointOnLine(turf.lineString(tgt.rc.concat([tgt.rc[0]]).map(LL)), turf.point(LL(acc.E)), { units: "meters" }).geometry.coordinates);
+  } catch (e) {
+    P = tgt.c;
+  }
+  const pts = [acc.Re];
+  Math.hypot(acc.E[0] - acc.Re[0], acc.E[1] - acc.Re[1]) > 0.8 && pts.push(acc.E);
+  Math.hypot(P[0] - pts[pts.length - 1][0], P[1] - pts[pts.length - 1][1]) > 0.8 && pts.push(P);
+  if (pts.length < 2) pts.push(P);
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  const line = turf.lineString(pts.map(LL)),
+    poly = Geo.buffer(line, 1.75),
+    z0 = D.T ? zAt(...pts[0]) : 0,
+    z1 = D.T ? zAt(...pts[pts.length - 1]) : 0,
+    pct = len > 0.5 && D.T ? (100 * Math.abs(z1 - z0)) / len : 0;
+  // går innkjøringen over en annen tomt?
+  let via = null;
+  (D.lots || []).forEach((o) => {
+    if (!o || o.k === l.k) return;
+    const x = Geo.inter(poly, o.g);
+    x && Geo.area(x) > 3 && (via = o);
+  });
+  l.drive = { pts, poly, len, pct, via, road: acc.road, opp: z1 > z0 };
+}
+function siteSVG(l, o) {
+  let d = "";
+  const rc = (r) => "M" + r.map(sv).join("L") + "Z";
+  if (l.drive && l.drive.poly)
+    d += `<path d="${P2(l.drive.poly).map((e) => e.map((e) => "M" + e.map(sv).join("L") + "Z").join("")).join("")}" fill="#8f8c86" fill-opacity=".85" stroke="#5f5c57" stroke-width="${0.12 * o}" style="pointer-events:none"/><path d="M${l.drive.pts.map(sv).join("L")}" fill="none" stroke="#fff" stroke-width="${0.12 * o}" stroke-dasharray="${0.8 * o} ${0.8 * o}" style="pointer-events:none"/>`;
+  if (l.pad) {
+    d += `<path d="${rc(l.pad.rc)}" fill="#cfccc4" stroke="#6b6862" stroke-width="${0.15 * o}" data-pad="${l.k}" style="pointer-events:none"/>`;
+    // p-plass-striper langs lengste side
+    const ex = [Math.cos(l.pad.a), Math.sin(l.pad.a)], ey = [-ex[1], ex[0]], w = l.pad.w, dd = l.pad.d,
+      long = w >= dd, n = l.pad.n || 1;
+    for (let i = 1; i < n; i++) {
+      const t = -0.5 + i / n,
+        a = long ? [l.pad.c[0] + ex[0] * w * t - ey[0] * dd / 2, l.pad.c[1] + ex[1] * w * t - ey[1] * dd / 2] : [l.pad.c[0] - ex[0] * w / 2 + ey[0] * dd * t, l.pad.c[1] - ex[1] * w / 2 + ey[1] * dd * t],
+        b = long ? [a[0] + ey[0] * dd, a[1] + ey[1] * dd] : [a[0] + ex[0] * w, a[1] + ex[1] * w];
+      d += `<path d="M${sv(a)}L${sv(b)}" stroke="#fff" stroke-width="${0.15 * o}" style="pointer-events:none"/>`;
+    }
+    d += `<text x="${l.pad.c[0]}" y="${-l.pad.c[1]}" font-size="${1.3 * o}" text-anchor="middle" dominant-baseline="middle" font-weight="700" fill="#4a4844" style="pointer-events:none">P</text>`;
+  }
+  return d;
+}
+
 function makeLots(reset) {
   const N = D.lotN;
   if (!N) return void (D.lots = null);
@@ -3736,36 +3897,19 @@ function makeLots(reset) {
       existA = exist.reduce((s, b) => s + b.area, 0);
     return { k, name: "Tomt " + LOTNAME[k], col: LOTCOL[k % LOTCOL.length], g: geom, area, fA, byg, bygA, maxBYA, rd, rn, exist: exist.length, existA, main: k === D.lotMain };
   });
-  // eneboliger per tomt (testfit)
+  // boliger, parkering og innkjøring per tomt (testfit)
   if (D.showHouse) {
     const keepP = D.prop;
     D.lots.forEach((l) => {
       if (!l || !l.byg) return;
       l.keepExist = l.exist && tf.keep;
       if (l.keepExist) return;
-      let free = l.byg;
-      tf.keep || !l.exist || (l.riv = !0);
-      if (!tf.keep && l.exist) free = l.byg;
-      else if (l.exist) return;
-      const park = tf.garasje ? 36 : 36,
-        cap = Math.max(40, l.maxBYA - park),
-        want = tf.fp > 0 ? Math.min(tf.fp, cap) : Math.min(D.houseFp || 140, cap, 2 === tf.etg ? 120 : 160);
-      D.prop = null;
-      placeIn(free, !1, want, D.lotAng);
-      if (!D.prop) return;
-      finishProp();
-      l.prop = D.prop;
-      l.prop.etg = tf.etg;
-      if (tf.garasje) {
-        const hp = turf.polygon([l.prop.rc.concat([l.prop.rc[0]]).map(LL)]),
-          rest = Geo.diff(free, Geo.buffer(hp, 1.5));
-        D.prop = null;
-        rest && Geo.area(rest) > 36 && placeIn(rest, !1, 36, D.lotAng, 30);
-        D.prop && (l.gar = D.prop);
-      }
+      l.exist && (l.riv = !0);
+      sitePlan(l, tf);
     });
     D.prop = keepP;
     applyHouseEdits();
+    D.lots.forEach((l) => l && !l.keepExist && l.prop && computeDrive(l));
   }
   D.lotU = u;
   D.lotRg = rg;
@@ -3783,16 +3927,39 @@ function lotChecks() {
     p.minTomt && c.push(l.area >= p.minTomt ? ["ok", `Størrelse ${minTxt(p.minTomt)}`] : ["bad", `Under minste tomt (${minTxt(p.minTomt)})`]);
     D.rule && D.rule.maxTomt && !l.main && c.push(l.area <= D.rule.maxTomt ? ["ok", `Maks ${fmt(D.rule.maxTomt)} m²`] : ["warn", `Over maks tomt ${fmt(D.rule.maxTomt)} m²`]);
     !l.main && D.bygBase && c.push(l.fA >= l.area - 2 ? ["ok", "Hele tomten i byggeformål"] : ["warn", `${fmt(l.area - l.fA)} m² utenfor byggeformål`]);
-    c.push(l.rd <= 3 ? ["ok", "Grenser til vei"] : l.rd < 40 ? ["warn", `${fmt(l.rd)} m til vei – trenger vegrett over annen tomt`] : ["bad", "Ingen vei i nærheten"]);
+    c.push(l.rd <= 3 ? ["ok", "Grenser til vei"] : l.keepExist ? ["ok", "Bruker eksisterende adkomst"] : l.rd < 40 ? ["warn", `${fmt(l.rd)} m til vei – trenger vegrett over annen tomt`] : ["bad", "Ingen vei i nærheten"]);
     c.push(l.bygA >= 60 ? ["ok", `Byggbart ${fmt(l.bygA)} m²`] : l.exist ? ["ok", "Har eksisterende bygg"] : ["bad", `Lite byggbart areal (${fmt(l.bygA)} m²)`]);
-    D.showHouse &&
-      !l.keepExist &&
-      c.push(l.prop ? ["ok", `Enebolig ${fmt(l.prop.w, 1)}×${fmt(l.prop.d, 1)} m${l.gar ? " + garasje" : ""}`] : ["bad", "Enebolig får ikke plass"]);
+    const tf = D.tf || {};
+    if (D.showHouse && !l.keepExist) {
+      const tn = (BOLIGTYPE[tf.type || "ene"] || BOLIGTYPE.ene).navn;
+      c.push(l.prop ? ["ok", `${tn} ${fmt(l.prop.w, 1)}×${fmt(l.prop.d, 1)} m`] : ["bad", l.noRoom || `${tn} får ikke plass`]);
+      if (l.prop) {
+        const got = (l.gar ? 2 : 0) + (l.pad ? l.pad.n : 0);
+        c.push(got >= (l.req || 2) && !l.parkClash ? ["ok", `${got} p-plasser${l.gar ? " (garasje + oppstilling)" : ""}`] : ["warn", `Parkering: ${got} av ${l.req || 2} plasser får plass`]);
+        const dr = l.drive;
+        dr
+          ? c.push(
+              dr.pct > 20
+                ? ["warn", `Innkjøring svært bratt (${fmt(dr.pct)} %) – krever terrengtilpasning`]
+                : dr.pct > 12.5
+                  ? ["warn", `Innkjøring bratt (${fmt(dr.pct)} %, maks 1:8 anbefalt)`]
+                  : ["ok", `Innkjøring ${fmt(dr.len)} m, stigning ${fmt(dr.pct)} %`],
+            )
+          : c.push(["warn", "Fant ikke vei for innkjøring"]);
+        dr && dr.via && c.push(["warn", `Innkjøring over ${dr.via.name.toLowerCase()} – krever tinglyst vegrett`]);
+        "plan" !== tf.plan && D.kommune && D.kommune.kunEnebolig && "ene" !== tf.type && !l.main && c.push(["bad", "Uten reguleringsplan tillates bare enebolig på ny tomt"]);
+        const tot = l.prop.area + (l.parkBYA || 0);
+        c.push(tot <= l.maxBYA + 0.5 ? ["ok", `BYA ${fmt(tot)} av ${fmt(l.maxBYA)} m² (${fmt((100 * tot) / l.maxBYA)} %)`] : ["bad", `BYA ${fmt(tot)} over maks ${fmt(l.maxBYA)} m²`]);
+      }
+    }
     l.riv && c.push(["warn", "Forutsetter riving av eksisterende bygg"]);
     l.checks = c;
     l.ok = !c.some((e) => "bad" === e[0]);
   });
+  const planMode = D.tf && "plan" === D.tf.plan;
+  planMode && ny > 0 && out.push(["info", "Forutsetter ny reguleringsplan – antall nye tomter er ikke begrenset av kommuneplanens unntak"]);
   null != p.nyeTomter &&
+    !planMode &&
     out.push(
       ny <= p.nyeTomter
         ? ["ok", `${ny} ny tomt${ny > 1 ? "er" : ""} – innenfor kommuneplanen (maks ${p.nyeTomter} uten reguleringsplan)`]
@@ -3802,6 +3969,13 @@ function lotChecks() {
     ? out.push(["warn", "Skredaktsomhet: hver tomt må dokumenteres sikker (TEK17 § 7-3) før deling godkjennes"])
     : 0;
   D.lnfA > 20 && out.push(["info", `LNF-delen (${fmt(D.lnfA)} m²) blir liggende på hovedteigen`]);
+  const rd = adkomst();
+  D.showHouse &&
+    rd &&
+    out.push([
+      "info",
+      "K" === rd.cat ? "Ny eller utvidet avkjørsel fra kommunal vei krever tillatelse fra kommunen" : "F" === rd.cat ? "Avkjørsel fra fylkesvei krever tillatelse fra fylkeskommunen" : "E" === rd.cat || "R" === rd.cat ? "Avkjørsel fra riks-/europavei krever tillatelse fra Statens vegvesen" : "Privat vei: avklar vegrett for de nye tomtene med veieier/veglag",
+    ]);
   out.push(["info", "Deling søkes etter pbl § 20-1 m, med oppmålingsforretning etter matrikkelloven"]);
   D.lotGlobal = out;
 }
@@ -3826,6 +4000,7 @@ function lotsSVG(o) {
     }
     l.prop && D.showHouse && (pt = [pt[0], Math.max(...l.prop.rc.map((q) => q[1])) + 3.2 * o]);
     d += `<text x="${pt[0]}" y="${-pt[1]}" font-size="${1.9 * o}" text-anchor="middle" font-weight="700" fill="${l.col}" stroke="#fff" stroke-width="${0.5 * o}" paint-order="stroke" style="pointer-events:none">${LOTNAME[l.k]}${l.main ? " (hoved)" : ""}</text><text x="${pt[0]}" y="${-pt[1] + 2.2 * o}" font-size="${1.5 * o}" text-anchor="middle" fill="#16181a" stroke="#fff" stroke-width="${0.45 * o}" paint-order="stroke" style="pointer-events:none">${fmt(l.area)} m²</text>`;
+    D.showHouse && (d += siteSVG(l, o));
     if (l.prop && D.showHouse) {
       const e = l.prop.rc;
       d += `<path d="M${e.map((e) => e[0] + " " + -e[1]).join("L")}Z" fill="#e8964a" fill-opacity=".95" stroke="#8a4a10" stroke-width="${0.22 * o}" data-h="${l.k}" class="hus" style="cursor:move"><title>Dra for å flytte – klikk for å strekke</title></path>`;
@@ -3869,7 +4044,15 @@ function renderLotSec() {
   const el = $("#lotSec");
   if (!el) return;
   if (!D.lots) return void (el.innerHTML = "");
-  el.innerHTML = `<div class="panel">${lotTable(!1)}</div><div class="panel" style="margin-top:14px;padding:12px 16px">${D.lotGlobal.map((c) => `<div style="display:flex;gap:10px;align-items:flex-start;margin:6px 0"><span class="chip ${CHIP[c[0]]}">${{ ok: "OK", warn: "Sjekk", bad: "Nei", info: "Info" }[c[0]]}</span><span style="font-size:14px">${esc(c[1])}</span></div>`).join("")}</div>`;
+  const L = D.lots.filter(Boolean);
+  el.innerHTML = `<h5 class="tfh">Tomtene</h5>${L.map((l) => {
+    const bad = l.checks.filter((c) => "bad" === c[0]).length,
+      warn = l.checks.filter((c) => "warn" === c[0]).length;
+    return `<details class="lotc" ${bad ? "open" : ""}><summary><i style="background:${l.col}"></i><b>${l.name}</b>${l.main ? '<em>hovedteig</em>' : ""}<span>${fmt(l.area)} m²</span><span class="chip ${bad ? "bad" : warn ? "warn" : "ok"}">${bad ? bad + " avvik" : warn ? warn + " sjekk" : "OK"}</span></summary>
+      <div class="lotb"><div class="kv"><span>I byggeformål</span><b>${fmt(l.fA)} m²</b><span>Maks BYA</span><b>${fmt(l.maxBYA)} m²</b><span>Byggbart</span><b>${fmt(l.bygA)} m²</b>${l.prop ? `<span>Bolig</span><b>${fmt(l.prop.w, 1)} × ${fmt(l.prop.d, 1)} m · ${fmt(l.prop.area * (l.prop.etg || 1))} m² BRA</b>` : l.keepExist ? "<span>Bolig</span><b>Eksisterende</b>" : ""}${l.drive ? `<span>Innkjøring</span><b>${fmt(l.drive.len)} m · ${fmt(l.drive.pct)} %</b>` : ""}</div>
+      ${l.checks.map((c) => `<div class="ck2"><span class="dot ${c[0]}"></span>${esc(c[1])}</div>`).join("")}${l.main ? "" : `<button class="btn sm" data-main="${l.k}">Gjør til hovedteig</button>`}</div></details>`;
+  }).join("")}<div class="glob">${D.lotGlobal.map((c) => `<div class="ck2"><span class="dot ${c[0]}"></span>${esc(c[1])}</div>`).join("")}</div>`;
+  el.querySelectorAll("[data-main]").forEach((b) => (b.onclick = () => ((D.lotMain = +b.dataset.main), (D.tfSel = -1), makeLots(!1), tfRefresh())));
 }
 let _lotT = 0;
 function lotsChanged(full) {
@@ -4089,6 +4272,18 @@ function drawOverlay(x, N, ext) {
       (x.strokeText(t, pt[0], pt[1]), x.fillText(t, pt[0], pt[1]));
     } catch (e) {}
   });
+  D.showHouse &&
+    (D.lots || []).forEach((l) => {
+      if (!l) return;
+      l.drive && l.drive.poly && (path(l.drive.poly), (x.fillStyle = "#7f7c77"), x.fill("evenodd"));
+      if (l.pad) {
+        x.beginPath();
+        l.pad.rc.forEach((q, i) => (i ? x.lineTo(...P(q)) : x.moveTo(...P(q))));
+        x.closePath();
+        x.fillStyle = "#bdbab3";
+        x.fill();
+      }
+    });
   path(D.plot);
   x.lineWidth = Math.max(3, 0.9 * px);
   x.strokeStyle = "#b5362c";
@@ -4099,7 +4294,7 @@ function drawOverlay(x, N, ext) {
 function toolsHTML() {
   return `<div class="maptools noprint" id="mapTools">
     <div class="grp"><span>Vis</span><label class="ck"><input type="checkbox" id="tByg" ${D.layers.byg ? "checked" : ""}> Byggbart areal</label><label class="ck"><input type="checkbox" id="tHouse" ${D.showHouse ? "checked" : ""}> Husforslag</label></div>
-    <div class="grp"><span>Testfit</span><button class="btn sm" id="tTf">${D.lots ? "Tomter og eneboliger ↓" : "Lag tomter og eneboliger ↓"}</button></div>
+    <div class="grp"><button class="btn sm dark" id="tTf">⚡ Åpne Testfit</button></div>
     <div class="grp"><span>Bakgrunn</span><div class="seg" id="tBg"><button data-v="terreng">Terreng</button><button data-v="foto">Flyfoto</button><button data-v="kart">Kart</button></div></div>
   </div>`;
 }
@@ -4143,7 +4338,7 @@ function applyBg() {
 function wireTools() {
   const seg = (id, f) =>
     document.querySelectorAll(`#${id} button`).forEach((b) => (b.onclick = () => f(b.dataset.v)));
-  $("#tTf").onclick = () => $("#sTf").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#tTf").onclick = () => openTF();
   seg("tBg", (v) => {
     D.layers.bg = v;
     syncTools();
@@ -4193,34 +4388,44 @@ function regelHTML() {
   return `<div class="panel" style="margin-top:14px"><table class="t"><tr><th colspan="3">Bestemmelser lagt til grunn for byggbart areal</th></tr>${rows.map((x) => `<tr><td class="k">${x[0]}</td><td>${x[1]}</td><td style="width:150px;text-align:right">${x[2]}</td></tr>`).join("")}</table></div>`;
 }
 
-// ===== Testfit: antall tomter + forslag til plassering av eneboliger =====
+// ===== Testfit: eget arbeidsvindu for tomtedeling, boliger, parkering og innkjøring =====
 function tfMax() {
   const A = D.bygBase && !D.dispOnly ? D.bygBaseA : D.area,
     m = Math.max(250, D.params.minTomt || 600);
   return Math.max(1, Math.min(8, Math.floor(A / m)));
 }
+function tfLimit() {
+  const mx = tfMax(),
+    ny = D.params.nyeTomter;
+  return D.tf && "plan" === D.tf.plan ? mx : null != ny ? Math.max(1, Math.min(mx, ny + 1)) : mx;
+}
 function tfStats() {
   const L = (D.lots || []).filter(Boolean),
-    tf = tfDefaults(),
     houses = L.filter((l) => l.prop),
     kept = L.filter((l) => l.keepExist),
+    unitsNew = houses.reduce((s, l) => s + (l.prop.u || 1), 0),
+    maxB = L.reduce((s, l) => s + (l.keepExist ? 0 : l.maxBYA), 0),
     bad = L.reduce((s, l) => s + l.checks.filter((c) => "bad" === c[0]).length, 0) + (D.lotGlobal || []).filter((c) => "bad" === c[0]).length,
     warn = L.reduce((s, l) => s + l.checks.filter((c) => "warn" === c[0]).length, 0),
     bra = houses.reduce((s, l) => s + l.prop.area * (l.prop.etg || 1), 0),
-    bya = houses.reduce((s, l) => s + l.prop.area + (l.gar ? l.gar.area : 36), 0),
-    areas = L.map((l) => l.area);
+    bya = houses.reduce((s, l) => s + l.prop.area + (l.parkBYA || 0), 0),
+    areas = L.map((l) => l.area),
+    maxPct = Math.max(0, ...houses.map((l) => (l.drive ? l.drive.pct : 0)));
   return {
     lots: L.length,
     houses: houses.length,
     kept: kept.length,
-    units: houses.length + kept.length,
+    units: unitsNew + kept.length,
+    unitsNew,
     bra,
     bya,
+    util: maxB ? bya / maxB : 0,
     bad,
     warn,
+    maxPct,
     minA: Math.min(...areas),
     maxA: Math.max(...areas),
-    score: 100 * houses.length + 60 * kept.length - 45 * bad - 4 * warn - (Math.max(...areas) - Math.min(...areas)) / 200,
+    score: 100 * unitsNew + 60 * kept.length + 0.25 * bra - 400 * bad - 6 * warn + 30 * (maxB ? bya / maxB : 0) - (Math.max(...areas) - Math.min(...areas)) / 300 - Math.max(0, maxPct - 8),
   };
 }
 const TFKEYS = ["lotN", "lotAng", "lotCuts", "lotLayout", "lotMain", "lots", "lotU", "lotRg", "lotGrid", "lotGlobal"];
@@ -4228,59 +4433,84 @@ function tfSnap(extra) {
   const o = { method: D.tf.method, ...extra };
   TFKEYS.forEach((k) => (o[k] = "lotCuts" === k && D[k] ? D[k].map((c) => ({ ...c, p: c.p.slice() })) : Array.isArray(D[k]) ? D[k].slice() : D[k]));
   o.stats = tfStats();
+  o.sig = `${o.lotN}|${o.lotLayout}|${Math.round(o.stats.units)}|${Math.round(o.stats.minA / 25)}|${Math.round(o.stats.bra / 10)}`;
   return o;
 }
 function tfApply(a) {
   TFKEYS.forEach((k) => (D[k] = "lotCuts" === k && a[k] ? a[k].map((c) => ({ ...c, p: c.p.slice() })) : Array.isArray(a[k]) ? a[k].slice() : a[k]));
-  D.hEdit = {};
   D.tf.method = a.method;
+  D.tf.n = a.lotN;
+  D.hEdit = {};
+  D.sel = null;
 }
-function tfGenerate() {
-  const tf = tfDefaults(),
-    R = lotRegion();
-  if (!R) return [];
-  const ax = lotAxis(R),
-    cands = [];
-  [
-    ["strips", ax, "Striper på tvers av tomten"],
-    ["strips", ax + Math.PI / 2, "Striper på langs"],
-    ["grid", ax, "Rutenett, 2 rader"],
-    ["grid", ax + Math.PI / 2, "Rutenett, 2 rader (snudd)"],
-    ["strips", ax + Math.PI / 4, "Striper på skrå"],
-  ].forEach(([m, a, t]) => {
-    if ("grid" === m && D.lotN < 4) return;
-    if (1 === D.lotN && cands.length) return;
-    tf.method = m;
-    D.lotAng = a;
-    D.lotMain = null;
-    D.lotCuts = null;
-    D.hEdit = {};
+// kjør en liste med kandidater, litt om gangen så vinduet ikke fryser
+let _tfJob = 0;
+async function tfSearch(cands, title, merge) {
+  const job = ++_tfJob,
+    tf = tfDefaults(),
+    keepN = D.lotN,
+    out = merge ? (D.tfAlts || []).slice() : [];
+  D.showHouse = !0;
+  const pr = $("#tfProg");
+  for (let i = 0; i < cands.length; i++) {
+    if (job !== _tfJob) return;
+    const c = cands[i];
+    pr && (pr.innerHTML = `<div class="bar"><i style="width:${Math.round((100 * i) / cands.length)}%"></i></div><span>${esc(title)} … ${i + 1}/${cands.length}</span>`);
+    await new Promise((r) => setTimeout(r, 0));
     try {
+      D.lotN = c.n;
+      tf.method = c.method;
+      D.lotAng = c.ang;
+      D.lotMain = null;
+      D.lotCuts = null;
+      D.hEdit = {};
       makeLots(!0);
-      D.lots && cands.push(tfSnap({ label: 1 === D.lotN ? "Hele tomten" : t }));
+      if (!D.lots) continue;
+      const s = tfSnap({ label: c.label });
+      out.some((o) => o.sig === s.sig) || out.push(s);
     } catch (e) {
       console.warn(e);
     }
-  });
-  cands.sort((a, b) => b.stats.score - a.stats.score);
-  return cands.slice(0, 4);
+  }
+  pr && (pr.innerHTML = "");
+  out.sort((a, b) => b.stats.score - a.stats.score);
+  D.tfAlts = out.slice(0, 8);
+  D.tfSel = D.tfAlts.length ? 0 : -1;
+  D.tfAlts.length ? tfApply(D.tfAlts[0]) : ((D.lotN = keepN), makeLots(!0));
+  tfRefresh();
 }
-function tfRun(keepSel) {
+function tfCands(n, extra) {
+  const R = lotRegion();
+  if (!R) return [];
+  const ax = lotAxis(R),
+    c = [],
+    deg = (a) => Math.round(((((a * 180) / Math.PI) % 180) + 180) % 180);
+  if (1 === n) return [{ n: 1, method: "strips", ang: ax, label: "Hele tomten" }];
+  const angs = extra ? [-36, -24, -12, 0, 12, 24, 36, 78, 90, 102].map((d) => ax + (d * Math.PI) / 180) : [ax, ax + Math.PI / 2, ax + Math.PI / 4];
+  angs.forEach((a, i) => {
+    const turn = Math.abs(Math.sin(a - ax)) > 0.7;
+    c.push({ n, method: "strips", ang: a, label: `${n} tomter, striper ${turn ? "på langs" : "på tvers"}${extra ? " " + deg(a) + "°" : ""}` });
+    n >= 4 && (i < 2 || extra) && c.push({ n, method: "grid", ang: a, label: `${n} tomter i rutenett${extra ? " " + deg(a) + "°" : ""}` });
+  });
+  return c;
+}
+function tfRun() {
   const tf = tfDefaults();
-  D.sel = null;
-  _edU = [];
-  D.lotN = Math.max(1, Math.min(8, tf.n || tfMax()));
+  D.lotN = Math.max(1, Math.min(8, tf.n || 2));
   tf.n = D.lotN;
-  D.showHouse = !0;
-  $("#tfAlts") && ($("#tfAlts").innerHTML = '<p style="color:var(--muted);margin:6px 0">Beregner forslag …</p>');
-  setTimeout(() => {
-    const t0 = performance.now();
-    D.tfAlts = tfGenerate();
-    D.tfSel = D.tfAlts.length ? 0 : -1;
-    D.tfAlts.length && tfApply(D.tfAlts[0]);
-    D.tfMs = performance.now() - t0;
-    tfRefresh();
-  }, 30);
+  _edU = [];
+  return tfSearch(tfCands(D.lotN), "Lager forslag");
+}
+function tfMore() {
+  const tf = tfDefaults();
+  return tfSearch(tfCands(tf.n || D.lotN || 2, !0), "Prøver flere varianter", !0);
+}
+function tfExpert() {
+  const lim = tfLimit(),
+    c = [];
+  for (let n = 1; n <= lim; n++) c.push(...tfCands(n));
+  D.tfExpertRan = !0;
+  return tfSearch(c, "Finner beste utnyttelse");
 }
 function tfRefresh() {
   syncTools();
@@ -4288,9 +4518,12 @@ function tfRefresh() {
   renderLotSide();
   renderLotSec();
   renderTFOut();
+  renderTFTeaser();
+  mapHint();
   R3 && R3.refresh && R3.refresh();
 }
 function tfOff() {
+  _tfJob++;
   D.sel = null;
   D.hEdit = {};
   D.lotN = 0;
@@ -4308,65 +4541,192 @@ function tfThumb(a) {
     path = (g) => P2(g).map((e) => e.map((e) => "M" + e.map((e) => e[0].toFixed(1) + " " + (-e[1]).toFixed(1)).join("L") + "Z").join("")).join(""),
     rc = (r) => "M" + r.map((e) => e[0].toFixed(1) + " " + (-e[1]).toFixed(1)).join("L") + "Z";
   let d = "";
-  D.byg && (d += `<path d="${path(D.byg)}" fill="#2f7a4f" fill-opacity=".18" fill-rule="evenodd"/>`);
+  D.byg && (d += `<path d="${path(D.byg)}" fill="#2f7a4f" fill-opacity=".16" fill-rule="evenodd"/>`);
   a.lots.forEach((l) => l && (d += `<path d="${path(l.g)}" fill="${l.col}" fill-opacity=".22" stroke="${l.col}" stroke-width="${0.9 * o}" fill-rule="evenodd"/>`));
   a.lots.forEach((l) => {
     if (!l) return;
+    l.drive && l.drive.poly && (d += `<path d="${path(l.drive.poly)}" fill="#8f8c86"/>`);
+    l.pad && (d += `<path d="${rc(l.pad.rc)}" fill="#cfccc4"/>`);
     l.prop && (d += `<path d="${rc(l.prop.rc)}" fill="#e8964a" stroke="#8a4a10" stroke-width="${0.5 * o}"/>`);
     l.gar && (d += `<path d="${rc(l.gar.rc)}" fill="#b9b3a8" stroke="#5f5a52" stroke-width="${0.4 * o}"/>`);
   });
   d += `<path d="${path(D.plot)}" fill="none" stroke="#b5362c" stroke-width="${1.1 * o}"/>`;
-  D.F.bygg.filter((b) => b.on).forEach((b) => (d += `<path d="${path(b.g)}" fill="#6b6b6b" opacity="${a.lots.some((l) => l && l.keepExist) ? 1 : 0.35}"/>`));
+  D.F.bygg.filter((b) => b.on).forEach((b) => (d += `<path d="${path(b.g)}" fill="#6b6b6b" opacity="${a.lots.some((l) => l && l.keepExist) ? 1 : 0.3}"/>`));
   return `<svg viewBox="${x0 - pad} ${-(y1 + pad)} ${x1 - x0 + 2 * pad} ${y1 - y0 + 2 * pad}" preserveAspectRatio="xMidYMid meet">${d}</svg>`;
 }
-function tfHTML() {
+// ---- råd fra «eksperten»
+function tfAdvice() {
+  if (!D.lots) return "";
+  const st = tfStats(),
+    tf = tfDefaults(),
+    L = D.lots.filter(Boolean),
+    T = BOLIGTYPE[tf.type || "ene"],
+    lim = tfLimit(),
+    mx = tfMax(),
+    road = adkomst(),
+    pts = [];
+  const best = D.tfAlts && D.tfAlts[0] && D.tfSel === 0;
+  pts.push(
+    `<b>${st.bad ? "Dette forslaget bryter med reglene" : best && D.tfExpertRan ? "Beste utnyttelse innenfor reglene" : "Forslaget er innenfor reglene"}</b>: ${st.lots} tomt${st.lots > 1 ? "er" : ""} (${st.lots - 1} ny${st.lots - 1 === 1 ? "" : "e"}), ${st.units} boenhet${st.units > 1 ? "er" : ""}, ca. ${fmt(st.bra)} m² ny BRA. Bruker ${fmt(100 * st.util)} % av tillatt BYA.`,
+  );
+  "plan" !== tf.plan && mx > lim && pts.push(`Tomten har plass til ${mx} tomter etter minste tomtestørrelse, men kommuneplanen tillater bare ${lim - 1} ny${lim - 1 === 1 ? "" : "e"} uten reguleringsplan. Velg «Ny regulering» for å se potensialet.`);
+  st.util < 0.75 && st.houses && pts.push(`Det er BYA til overs. Øk fotavtrykket, velg ${2 === tf.etg ? "en større bolig" : "2 etasjer"}, eller ${"ene" === tf.type ? "prøv enebolig med utleiedel" : "flere tomter"}.`);
+  st.maxPct > 12.5 && pts.push(`Bratt innkjøring (opptil ${fmt(st.maxPct)} %). Flytt garasjen nærmere veien, eller snu delelinjene så tomtene får kortere vei opp.`);
+  L.some((l) => l.drive && l.drive.via) && pts.push("Minst én tomt når ikke veien selv. Legg inn felles avkjørsel med tinglyst vegrett, eller drei delelinjen så alle tomtene grenser til vei.");
+  L.some((l) => l.checks.some((c) => "bad" === c[0] && /minste tomt/.test(c[1]))) && pts.push(`En tomt er under minste tomtestørrelse (${minTxt(D.params.minTomt)}). Dra delelinjen eller trykk «Like store».`);
+  road && pts.push(`Adkomst fra ${esc(road.name || roadRef(road))} (${esc((VEGKAT[road.cat] || "vei").toLowerCase())}).`);
+  (D.warn || []).some((e) => /310/.test(e.code)) && pts.push("Hensynssone for skred: dokumentasjon av sikkerhet kreves for hver ny tomt.");
+  return `<div class="tfadv"><div class="ico">💡</div><div>${pts.map((p) => `<p>${p}</p>`).join("")}</div></div>`;
+}
+// ---- rapporten: kort sammendrag + knapp
+function renderTFTeaser() {
+  const el = $("#tfTeaser");
+  if (!el) return;
+  const mx = tfMax(),
+    lim = tfLimit();
+  if (!D.lots) {
+    el.innerHTML = `<div class="tft"><div class="tft-t"><b>Hvor mye kan tomten gi?</b><p>Testfit deler tomten, plasserer boliger med garasje, parkering og innkjøring fra veien, og sjekker alt mot kommuneplanen. Du kan dra i tomtegrenser og hus, og lage så mange forslag du vil.</p><p class="mut">Plass til inntil <b>${mx}</b> tomt${mx > 1 ? "er" : ""} etter minste tomtestørrelse · ${lim - 1 > 0 ? `${lim - 1} ny${lim - 1 > 1 ? "e" : ""} tomt${lim - 1 > 1 ? "er" : ""} uten reguleringsplan` : "ingen nye tomter uten reguleringsplan"}</p></div><div class="tft-b"><button class="btn dark big" id="tfOpenX">⚡ Finn beste utnyttelse</button><button class="btn big" id="tfOpen">Åpne Testfit</button></div></div>`;
+  } else {
+    const st = tfStats();
+    el.innerHTML = `<div class="tft"><div class="tft-th">${tfThumb({ lots: D.lots })}</div><div class="tft-t"><b>Valgt forslag</b><p>${st.lots} tomter · ${st.units} boenheter · ca. ${fmt(st.bra)} m² ny BRA · ${fmt(100 * st.util)} % av tillatt BYA</p><p>${st.bad ? `<span class="chip bad">${st.bad} avvik</span>` : st.warn ? `<span class="chip warn">${st.warn} å sjekke</span>` : '<span class="chip ok">Innenfor reglene</span>'}</p></div><div class="tft-b"><button class="btn dark big" id="tfOpen">Åpne Testfit</button><button class="btn" id="tfClear">Fjern forslag</button></div></div>`;
+  }
+  $("#tfOpen") && ($("#tfOpen").onclick = () => openTF());
+  $("#tfOpenX") && ($("#tfOpenX").onclick = () => (openTF(), tfExpert()));
+  $("#tfClear") && ($("#tfClear").onclick = tfOff);
+}
+// ---- selve vinduet
+const TFW = { open: !1, moved: [] };
+function tfWinHTML() {
   const tf = tfDefaults(),
     hasB = D.F.bygg.some((b) => b.on),
-    mx = tfMax();
-  return `<div class="panel tf">
-  <div class="tfc noprint">
-    <div class="tfrow"><span class="tfl">Antall tomter</span><div class="stp"><button id="tfMinus">−</button><b id="tfN">${tf.n || ""}</b><button id="tfPlus">+</button></div><button class="btn sm" id="tfMax" title="Så mange tomter som minste tomtestørrelse tillater">Maks (${mx})</button></div>
-    <div class="tfrow"><span class="tfl">Deling</span><div class="seg" id="tfMeth"><button data-v="strips">Striper</button><button data-v="grid">Rutenett</button></div></div>
-    <div class="tfrow"><span class="tfl">Enebolig</span><div class="seg" id="tfEtg"><button data-v="1">1 etasje</button><button data-v="2">2 etasjer</button></div></div>
-    <div class="tfrow"><span class="tfl">Fotavtrykk</span><label class="ck"><input type="number" id="tfFp" min="40" max="300" step="5" value="${tf.fp || ""}" placeholder="auto" style="width:78px"> m²</label><span class="hint">tomt: auto etter maks BYA</span></div>
-    <div class="tfrow"><span class="tfl">Tillegg</span><label class="ck"><input type="checkbox" id="tfGar" ${tf.garasje ? "checked" : ""}> Garasje / carport 36 m²</label></div>
-    ${hasB ? `<div class="tfrow"><span class="tfl">Eksisterende</span><label class="ck"><input type="checkbox" id="tfKeep" ${tf.keep ? "checked" : ""}> Behold eksisterende bolig</label></div>` : ""}
-    <div class="tfrow"><span class="tfl">Juster</span><button class="btn sm" id="tEq">Like store</button><button class="btn sm" id="tRot">Snu 90°</button><label class="rng">Vinkel <input type="range" id="tAng" min="0" max="179" step="1"></label></div>
-    <div class="tfrow" style="margin-top:6px"><button class="btn dark" id="tfGo">${D.lots ? "Lag nye forslag" : "Generer forslag"}</button><button class="btn" id="tfOff" ${D.lots ? "" : 'style="display:none"'}>Slå av</button><button class="btn" id="tf3d" ${D.lots ? "" : 'style="display:none"'}>Se i 3D</button></div>
-  </div>
-  <div class="tfr"><div id="tfOut"></div></div>
-</div>
-<div id="lotSec" style="margin-top:14px"></div>`;
+    n = D.p;
+  return `<div class="tfw-h"><div class="tfw-ti"><b>Testfit</b><span>${esc(n.adresse || n.kommunenavn + " " + n.gnr + "/" + n.bnr)}</span></div><div class="tfw-st" id="tfwStats"></div>
+    <div class="seg" id="tfView"><button data-v="plan" class="on">Plan</button><button data-v="3d">3D</button></div><button class="btn" id="tfClose">Lukk ✕</button></div>
+  <div class="tfw-b">
+    <aside class="tfw-l">
+      <div class="tg"><h5>1 · Mål</h5>
+        <div class="tfrow"><span class="tfl">Plan</span><div class="seg" id="tfPlan"><button data-v="gjeldende">Gjeldende plan</button><button data-v="plan">Ny regulering</button></div></div>
+        <div class="tfrow"><span class="tfl">Tomter</span><div class="stp"><button id="tfMinus">−</button><b id="tfN">${tf.n || ""}</b><button id="tfPlus">+</button></div><span class="hint" id="tfLim"></span></div>
+        <button class="btn dark wide" id="tfX">⚡ Finn beste utnyttelse</button>
+      </div>
+      <div class="tg"><h5>2 · Bolig</h5>
+        <div class="tfrow"><div class="seg col3" id="tfType"><button data-v="ene">Enebolig</button><button data-v="utleie">Med utleie</button><button data-v="tomanns">Tomanns</button></div></div>
+        <div class="tfrow"><span class="tfl">Etasjer</span><div class="seg" id="tfEtg"><button data-v="1">1</button><button data-v="2">2</button></div></div>
+        <div class="tfrow"><span class="tfl">Fotavtrykk</span><label class="ck"><input type="number" id="tfFp" min="40" max="400" step="5" value="${tf.fp || ""}" placeholder="maks lov" style="width:84px"> m²</label></div>
+        ${hasB ? `<label class="ck"><input type="checkbox" id="tfKeep" ${tf.keep ? "checked" : ""}> Behold eksisterende bolig</label>` : ""}
+      </div>
+      <div class="tg"><h5>3 · Parkering og innkjøring</h5>
+        <label class="ck"><input type="checkbox" id="tfGar" ${tf.garasje ? "checked" : ""}> Garasje 36 m² ved innkjøringen</label>
+        <div class="tfrow"><span class="tfl">P-plasser</span><input type="number" id="tfPP" min="1" max="6" step="1" value="${tf.pPlass}" style="width:60px"><span class="hint">per bolig${D.kommune && D.kommune.pPlass ? " (kommunens krav)" : ""}</span></div>
+        <p class="hint">Innkjøringen legges fra nærmeste vei til parkeringen, 3,5 m bred. Åpne p-plasser regnes med 18 m² BYA.</p>
+      </div>
+      <div class="tg"><h5>4 · Deling</h5>
+        <div class="tfrow"><div class="seg" id="tfMeth"><button data-v="strips">Striper</button><button data-v="grid">Rutenett</button></div><button class="btn sm" id="tEq">Like store</button><button class="btn sm" id="tRot">Snu 90°</button></div>
+        <label class="rng">Vinkel <input type="range" id="tAng" min="0" max="179" step="1"></label>
+      </div>
+      <div class="tg btns"><button class="btn dark" id="tfGo">Lag forslag</button><button class="btn" id="tfMore">+ Flere varianter</button><button class="btn" id="tfOff2">Nullstill</button></div>
+    </aside>
+    <main class="tfw-m" id="tfStage"></main>
+    <aside class="tfw-r"><div id="tfProg" class="tfprog"></div><div id="tfAdvice"></div><div id="tfOut"></div><div id="tfInfoBox"></div><div id="lotSec"></div></aside>
+  </div>`;
+}
+function moveInto(node, target) {
+  if (!node || !target) return;
+  const ph = document.createComment("tf-home");
+  node.parentNode.insertBefore(ph, node);
+  TFW.moved.push([node, ph]);
+  target.appendChild(node);
+}
+function openTF() {
+  if (TFW.open) return;
+  const w = document.createElement("div");
+  w.id = "tfWin";
+  w.className = "tfw";
+  w.innerHTML = tfWinHTML();
+  document.body.appendChild(w);
+  document.body.classList.add("tfw-on");
+  TFW.open = !0;
+  TFW.moved = [];
+  moveInto($("#map").parentNode, $("#tfStage"));
+  moveInto($("#info"), $("#tfInfoBox"));
+  TFW.view = "plan";
+  wireTF();
+  $("#tfClose").onclick = closeTF;
+  document.querySelectorAll("#tfView button").forEach((b) => (b.onclick = () => tfView(b.dataset.v)));
+  D.lots || ((D.tf.n = D.tf.n || Math.min(tfLimit(), Math.max(2, Math.min(3, tfMax())))), 0);
+  requestAnimationFrame(() => {
+    // zoom inn på tomten
+    const pts = P2(D.plot).flat(2),
+      x0 = Math.min(...pts.map((p) => p[0])), x1 = Math.max(...pts.map((p) => p[0])),
+      y0 = Math.min(...pts.map((p) => p[1])), y1 = Math.max(...pts.map((p) => p[1])),
+      pd = 0.18 * Math.max(x1 - x0, y1 - y0) + 8;
+    VB = [x0 - pd, -(y1 + pd), x1 - x0 + 2 * pd, y1 - y0 + 2 * pd];
+    drawMap(!0);
+    renderTFOut();
+    renderLotSec();
+    mapHint();
+  });
+}
+function tfView(v) {
+  TFW.view = v;
+  document.querySelectorAll("#tfView button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  const mapBox = $("#map").parentNode,
+    p3 = $("#p3d");
+  if ("3d" === v) {
+    mapBox.style.display = "none";
+    p3.parentNode !== $("#tfStage") && moveInto(p3, $("#tfStage"));
+    p3.style.display = "";
+    R3 ? (R3.refresh(), R3.focus && R3.focus()) : init3D();
+  } else {
+    mapBox.style.display = "";
+    p3 && p3.parentNode === $("#tfStage") && (p3.style.display = "none");
+  }
+}
+function closeTF() {
+  if (!TFW.open) return;
+  _tfJob++;
+  TFW.moved.reverse().forEach(([node, ph]) => {
+    node.style.display = "";
+    ph.parentNode && (ph.parentNode.insertBefore(node, ph), ph.remove());
+  });
+  TFW.moved = [];
+  $("#tfWin") && $("#tfWin").remove();
+  document.body.classList.remove("tfw-on");
+  TFW.open = !1;
+  VB = VB0.slice();
+  drawMap(!0);
+  renderTFTeaser();
+  mapHint();
+  R3 && R3.refresh && R3.refresh();
 }
 function renderTFOut() {
   const el = $("#tfOut");
   if (!el) return;
-  const tf = tfDefaults();
+  const tf = tfDefaults(),
+    seg = (id, v) => document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle("on", String(b.dataset.v) === String(v)));
   $("#tfN") && ($("#tfN").textContent = tf.n || "");
-  $("#tfGo") && ($("#tfGo").textContent = D.lots ? "Lag nye forslag" : "Generer forslag");
-  $("#tfOff") && ($("#tfOff").style.display = D.lots ? "" : "none");
-  $("#tf3d") && ($("#tf3d").style.display = D.lots ? "" : "none");
-  document.querySelectorAll("#tfMeth button").forEach((b) => b.classList.toggle("on", b.dataset.v === tf.method));
-  document.querySelectorAll("#tfEtg button").forEach((b) => b.classList.toggle("on", +b.dataset.v === tf.etg));
+  $("#tfLim") && ($("#tfLim").textContent = `maks ${tfLimit()}${"plan" !== tf.plan && tfMax() > tfLimit() ? " uten regulering" : ""}`);
+  seg("tfMeth", tf.method);
+  seg("tfEtg", tf.etg);
+  seg("tfType", tf.type || "ene");
+  seg("tfPlan", tf.plan || "gjeldende");
+  $("#tfAdvice") && ($("#tfAdvice").innerHTML = tfAdvice());
+  const ws = $("#tfwStats");
   if (!D.lots) {
-    el.innerHTML = `<div class="tfempty"><b>Testfit</b><p>Velg antall tomter og hustype, og trykk «Generer forslag». Verktøyet deler byggeformålet i tomter, prøver flere delingsmønstre og plasserer en enebolig${tf.garasje ? " med garasje" : ""} innenfor byggbart areal på hver tomt. Beste forslag vises i kartet og i 3D.</p><p style="color:var(--muted)">Med minste tomt ${minTxt(D.params.minTomt || 600)} er det plass til inntil <b>${tfMax()}</b> tomt${tfMax() > 1 ? "er" : ""} i byggeformålet.${null != D.params.nyeTomter ? ` Kommuneplanen tillater ${D.params.nyeTomter ? D.params.nyeTomter + " ny" + (D.params.nyeTomter > 1 ? "e" : "") + " tomt" + (D.params.nyeTomter > 1 ? "er" : "") : "ingen nye tomter"} uten reguleringsplan.` : ""}</p></div>`;
+    ws && (ws.innerHTML = "");
+    el.innerHTML = `<div class="tfempty"><b>Kom i gang</b><p>Trykk <b>⚡ Finn beste utnyttelse</b> for å la verktøyet prøve alle lovlige tomteantall og delinger, eller velg antall tomter selv og trykk <b>Lag forslag</b>.</p><p>Deretter kan du dra delelinjer og hus rett i kartet. Alt holdes innenfor byggbart areal og maks BYA.</p></div>`;
     return;
   }
   const st = tfStats(),
     alts = D.tfAlts || [];
-  el.innerHTML = `<div class="tfalts">${alts
+  ws &&
+    (ws.innerHTML = `<span><b>${st.lots}</b> tomter</span><span><b>${st.units}</b> boenheter</span><span><b>${fmt(st.bra)}</b> m² BRA</span><span><b>${fmt(100 * st.util)} %</b> av BYA</span><span class="chip ${st.bad ? "bad" : st.warn ? "warn" : "ok"}">${st.bad ? st.bad + " avvik" : st.warn ? st.warn + " å sjekke" : "OK"}</span>`);
+  el.innerHTML = `<h5 class="tfh">Forslag ${alts.length ? `(${alts.length})` : ""}</h5><div class="tfalts">${alts
     .map(
       (a, i) =>
-        `<div class="tfalt ${i === D.tfSel ? "on" : ""}" data-alt="${i}"><div class="th">${tfThumb(a)}</div><div class="tt"><b>Forslag ${i + 1}</b> <span>${esc(a.label)}</span></div><div class="ts">${a.stats.units} bolig${a.stats.units > 1 ? "er" : ""} · ${fmt(a.stats.minA)}–${fmt(a.stats.maxA)} m²</div><div>${a.stats.bad ? `<span class="chip bad">${a.stats.bad} avvik</span>` : a.stats.warn ? `<span class="chip warn">${a.stats.warn} å sjekke</span>` : '<span class="chip ok">OK</span>'}</div></div>`,
+        `<div class="tfalt ${i === D.tfSel ? "on" : ""}" data-alt="${i}">${0 === i ? '<span class="best">Best</span>' : ""}<div class="th">${tfThumb(a)}</div><div class="tt"><b>${i + 1}.</b> ${esc(a.label)}</div><div class="ts">${a.stats.units} boenh. · ${fmt(a.stats.bra)} m² BRA · ${fmt(100 * a.stats.util)} %</div><div>${a.stats.bad ? `<span class="chip bad">${a.stats.bad} avvik</span>` : a.stats.warn ? `<span class="chip warn">${a.stats.warn} å sjekke</span>` : '<span class="chip ok">OK</span>'}</div></div>`,
     )
-    .join("")}${D.tfSel < 0 && D.lots ? `<div class="tfalt on"><div class="th">${tfThumb({ lots: D.lots })}</div><div class="tt"><b>Egendefinert</b> <span>justert i kartet</span></div></div>` : ""}</div>
-  <div class="tfsum">
-    <div><span>Tomter</span><b>${st.lots}</b><em>${st.lots - 1} ny${st.lots - 1 === 1 ? "" : "e"}</em></div>
-    <div><span>Eneboliger</span><b>${st.units}</b><em>${st.houses} nye${st.kept ? ", " + st.kept + " eksisterende" : ""}</em></div>
-    <div><span>Ny BRA ca.</span><b>${fmt(st.bra)} m²</b><em>${tf.etg} etasje${tf.etg > 1 ? "r" : ""}</em></div>
-    <div><span>Ny BYA ca.</span><b>${fmt(st.bya)} m²</b><em>inkl. ${tf.garasje ? "garasje" : "2 p-plasser"}</em></div>
-    <div><span>Status</span><b style="color:${st.bad ? "var(--red)" : st.warn ? "var(--amber)" : "var(--ok)"}">${st.bad ? st.bad + " avvik" : st.warn ? "Sjekk" : "OK"}</b><em>se tabell under</em></div>
-  </div>`;
+    .join("")}${D.tfSel < 0 ? `<div class="tfalt on"><div class="th">${tfThumb({ lots: D.lots })}</div><div class="tt"><b>Egendefinert</b></div><div class="ts">justert i kartet</div></div>` : ""}</div>`;
   el.querySelectorAll("[data-alt]").forEach(
     (c) =>
       (c.onclick = () => {
@@ -4379,24 +4739,23 @@ function renderTFOut() {
 }
 function wireTF() {
   const tf = tfDefaults(),
-    mx = tfMax();
-  tf.n = tf.n || (null != D.params.nyeTomter ? Math.min(mx, D.params.nyeTomter + 1) : Math.min(mx, 3)) || 1;
-  tf.n < 2 && mx >= 2 && (tf.n = 2);
-  const rerun = () => (D.lots ? tfRun() : renderTFOut());
-  $("#tfMinus").onclick = () => ((tf.n = Math.max(1, (tf.n || 1) - 1)), rerun());
-  $("#tfPlus").onclick = () => ((tf.n = Math.min(8, (tf.n || 1) + 1)), rerun());
-  $("#tfMax").onclick = () => ((tf.n = tfMax()), rerun());
-  document.querySelectorAll("#tfMeth button").forEach((b) => (b.onclick = () => ((tf.method = b.dataset.v), D.lots ? (D.tfSel = -1, makeLots(!0), tfRefresh()) : renderTFOut())));
-  document.querySelectorAll("#tfEtg button").forEach((b) => (b.onclick = () => ((tf.etg = +b.dataset.v), rerun())));
-  $("#tfFp").onchange = (e) => ((tf.fp = num(e.target.value) || 0), rerun());
-  $("#tfGar").onchange = (e) => ((tf.garasje = e.target.checked), rerun());
-  $("#tfKeep") && ($("#tfKeep").onchange = (e) => ((tf.keep = e.target.checked), rerun()));
-  $("#tfGo").onclick = () => tfRun();
-  $("#tfOff").onclick = tfOff;
-  $("#tf3d").onclick = () => {
-    $("#p3d").scrollIntoView({ behavior: "smooth", block: "center" });
-    R3 && R3.focus && R3.focus();
-  };
+    on = (id, ev, f) => $("#" + id) && ($("#" + id)[ev] = f),
+    redo = () => (D.lots ? tfRun() : renderTFOut());
+  tf.n = tf.n || Math.min(tfLimit(), Math.max(2, Math.min(3, tfMax())));
+  on("tfMinus", "onclick", () => ((tf.n = Math.max(1, (tf.n || 1) - 1)), redo()));
+  on("tfPlus", "onclick", () => ((tf.n = Math.min(8, (tf.n || 1) + 1)), redo()));
+  document.querySelectorAll("#tfPlan button").forEach((b) => (b.onclick = () => ((tf.plan = b.dataset.v), D.lots ? (D.tfExpertRan ? tfExpert() : tfRun()) : renderTFOut())));
+  document.querySelectorAll("#tfMeth button").forEach((b) => (b.onclick = () => ((tf.method = b.dataset.v), D.lots ? ((D.tfSel = -1), makeLots(!0), tfRefresh()) : renderTFOut())));
+  document.querySelectorAll("#tfEtg button").forEach((b) => (b.onclick = () => ((tf.etg = +b.dataset.v), redo())));
+  document.querySelectorAll("#tfType button").forEach((b) => (b.onclick = () => ((tf.type = b.dataset.v), redo())));
+  on("tfFp", "onchange", (e) => ((tf.fp = num(e.target.value) || 0), redo()));
+  on("tfGar", "onchange", (e) => ((tf.garasje = e.target.checked), redo()));
+  on("tfPP", "onchange", (e) => ((tf.pPlass = Math.max(1, num(e.target.value) || 2)), redo()));
+  on("tfKeep", "onchange", (e) => ((tf.keep = e.target.checked), redo()));
+  on("tfGo", "onclick", () => tfRun());
+  on("tfMore", "onclick", () => (D.lots ? tfMore() : tfRun()));
+  on("tfX", "onclick", () => tfExpert());
+  on("tfOff2", "onclick", tfOff);
   const adj = (f) => {
     if (!D.lots) return;
     f();
@@ -4404,18 +4763,25 @@ function wireTF() {
     makeLots(!0);
     tfRefresh();
   };
-  $("#tEq").onclick = () => adj(() => {});
-  $("#tRot").onclick = () => adj(() => (D.lotAng = (D.lotAng || 0) + Math.PI / 2));
-  $("#tAng").oninput = debounce(() => {
-    if (!D.lots) return;
-    D.lotAng = (+$("#tAng").value * Math.PI) / 180;
-    makeLots(!0);
-    drawLots();
-    renderLotSide();
-  }, 40);
-  $("#tAng").onchange = () => adj(() => (D.lotAng = (+$("#tAng").value * Math.PI) / 180));
+  on("tEq", "onclick", () => adj(() => {}));
+  on("tRot", "onclick", () => adj(() => (D.lotAng = (D.lotAng || 0) + Math.PI / 2)));
+  on(
+    "tAng",
+    "oninput",
+    debounce(() => {
+      if (!D.lots) return;
+      D.lotAng = (+$("#tAng").value * Math.PI) / 180;
+      makeLots(!0);
+      drawLots();
+      renderLotSide();
+    }, 60),
+  );
+  on("tAng", "onchange", () => adj(() => (D.lotAng = (+$("#tAng").value * Math.PI) / 180)));
   renderTFOut();
 }
+document.addEventListener("keydown", (e) => {
+  "Escape" === e.key && TFW.open && !e._sel && closeTF();
+});
 
 // ===== Direkte redigering i situasjonskartet: delelinjer og hus =====
 function hScale() {
@@ -4592,7 +4958,7 @@ let _edU = [];
 document.addEventListener("keydown", (e) => {
   if (!D || !$("#map") || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "")) return;
   if ((e.ctrlKey || e.metaKey) && "z" === e.key.toLowerCase()) return (e.preventDefault(), edUndo());
-  if ("Escape" === e.key && D.sel) return ((D.sel = null), drawSel());
+  if ("Escape" === e.key && D.sel) return ((e._sel = 1), (D.sel = null), drawSel());
   const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
   if (dir && D.sel) {
     e.preventDefault();
@@ -4604,6 +4970,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 function editCommit() {
+  D.lots && D.lots.forEach((l) => l && l.prop && computeDrive(l));
   D.lots && lotChecks();
   D.lots ? (drawLots(), renderLotSide(), renderLotSec(), renderTFOut && renderTFOut()) : drawMap(!0);
   drawSel();
@@ -4793,6 +5160,91 @@ function redrawProp() {
   p.innerHTML = `<path d="M${D.prop.rc.map(sv).join("L")}Z" fill="#e8964a" fill-opacity=".92" stroke="#8a4a10" stroke-width="${0.2 * o}" data-h="-1" style="cursor:move"/>`;
 }
 
+// ===== Forenklet rapport: nøkkeltall først, detaljer ved klikk =====
+function keyTilesHTML(r, o) {
+  const p = D.params,
+    lim = tfLimit(),
+    mx = tfMax(),
+    byaTxt = p.byaM2 ? fmt(p.byaM2) + " m² BYA" : fmt(p.bya) + " % BYA" + (p.byaMax ? " · tak " + fmt(p.byaMax) + " m²" : ""),
+    src = "plan" === D.bya.src ? "reguleringsplanen" : "kpa" === D.bya.src && D.kommune ? "kommuneplanen" : "best" === D.bya.src ? "bestemmelsene" : "manuell" === D.bya.src ? "justert manuelt" : "antatt – sjekk",
+    slope = D.T ? plotSlope() : null,
+    big = (go, l, v, s) => `<button class="kt" data-go="${go}"><span class="l">${l}</span><span class="v">${v}</span><span class="s">${s}</span><span class="go">›</span></button>`,
+    sm = (go, l, v) => `<button class="kf" data-go="${go}"><span>${l}</span><b>${v}</b></button>`;
+  return `<div class="keyt">
+    ${big("kart", "Byggbart areal", fmt(D.bygA) + " m²", D.lnfA > 20 && !D.dispOnly ? "kun i " + esc(lcName(D.main ? D.main.name : "byggeformål")) : "etter avstandskrav")}
+    ${big("regler", "Maks bebygd areal", fmt(D.maxBYA) + " m²", byaTxt + " · " + src)}
+    ${big("regler", "Maks høyde", fm1(p.gesims) + " / " + fm1(p.mone) + " m", "gesims / møne · " + ("kpa" === D.psrc.gesims ? "kommuneplanen" : "standard"))}
+    ${big("testfit", "Tomter", lim > 1 ? `inntil ${lim}` : "1", lim > 1 ? `${lim - 1} ny uten regulering${mx > lim ? " · " + mx + " med plan" : ""}` : mx > 1 ? `${mx} med ny reguleringsplan` : "for liten til deling")}
+  </div>
+  <div class="keyf">
+    ${sm("plan", "Tomt", fmt(D.area) + " m²")}
+    ${sm("plan", "Formål", esc(D.main ? D.main.name : "Ukjent"))}
+    ${sm("vei", "Vei", r ? esc(r.name || roadRef(r)) : "Ingen funnet")}
+    ${sm("fare", "Faresoner", o.length ? o.length + " på tomten" : "Ingen")}
+    ${slope ? sm("3d", "Terreng", slope.pct < 2 ? "flatt" : fmt(slope.pct) + " % fall") : ""}
+    ${D.F.los ? sm("fare", "Grunn", esc(D.F.los.type)) : ""}
+  </div>`;
+}
+const ACC = [
+  [/^Bestemmelser/, "regler", "Bestemmelser lagt til grunn"],
+  [/3D/, "3d", "3D-kart"],
+  [/Mulighet/, "mulig", "Hva kan bygges"],
+  [/Plangrunnlag/, "plan", "Plangrunnlag"],
+  [/Føringer/, "fare", "Faresoner og føringer"],
+  [/Vei og adkomst/, "vei", "Vei og adkomst"],
+  [/Neste steg/, "neste", "Neste steg"],
+  [/Om analysen/, "om", "Om analysen"],
+  [/Kilder/, "kilder", "Kilder"],
+];
+function accStatus(k) {
+  const p = D.params,
+    r = adkomst(),
+    hz = D.F.nve.filter((e) => 0 === e.dist).length + (D.warn || []).length;
+  return (
+    {
+      regler: `${D.kommune ? "Kommuneplan " + D.kommune.navn : D.regulert ? "Reguleringsplan" : "Standardverdier"} · ${p.byaM2 ? fmt(p.byaM2) + " m²" : fmt(p.bya) + " %"} BYA · gesims ${fm1(p.gesims)} / møne ${fm1(p.mone)} m`,
+      "3d": "Terreng med flyfoto, kart eller plankart, og tillatt byggehøyde",
+      mulig: (D.typ || []).map((e) => e.t).slice(0, 4).join(" · ") + " · juster forutsetninger",
+      plan: D.mainPlan ? D.mainPlan.name : "Ingen plan funnet",
+      fare: hz ? hz + " på tomten" : "Ingen på tomten",
+      vei: r ? `${r.name || roadRef(r)} · ${(VEGKAT[r.cat] || "vei").toLowerCase()}` : "Ingen vei funnet",
+      neste: "Hva du gjør videre",
+      om: "Hva som er sikre data og hva som er beregnet",
+      kilder: "Datakilder",
+    }[k] || ""
+  );
+}
+function accordionize() {
+  const rep = $("#report");
+  rep.querySelectorAll(".n").forEach((e) => e.remove());
+  rep.querySelectorAll("section.s").forEach((sec) => {
+    if ("sKart" === sec.id || "sTf" === sec.id) return;
+    const h = sec.querySelector("h2");
+    if (!h) return;
+    const m = ACC.find((a) => a[0].test(h.textContent));
+    if (!m) return;
+    const det = document.createElement("details");
+    det.className = "acc";
+    det.dataset.k = m[1];
+    det.innerHTML = `<summary><span class="at">${m[2]}</span><span class="as">${esc(accStatus(m[1]))}</span><span class="chev">›</span></summary><div class="ab"></div>`;
+    const body = det.querySelector(".ab");
+    [...sec.childNodes].forEach((c) => c !== h && body.appendChild(c));
+    h.remove();
+    sec.classList.add("accs");
+    sec.appendChild(det);
+    "3d" === m[1] &&
+      det.addEventListener("toggle", () => {
+        det.open && !R3 && setTimeout(init3D, 30);
+      });
+  });
+  rep.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => goTo(b.dataset.go)));
+}
+function goTo(k) {
+  if ("testfit" === k) return openTF();
+  if ("kart" === k) return $("#sKart").scrollIntoView({ behavior: "smooth", block: "start" });
+  const d = document.querySelector(`details.acc[data-k="${k}"]`);
+  d && ((d.open = !0), setTimeout(() => d.scrollIntoView({ behavior: "smooth", block: "start" }), 30));
+}
 function house3D(e, m) {
   const t = "fritid" === D.cat || "spredtfritid" === D.cat,
     n = m(e.c[0], e.c[1]),
