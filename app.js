@@ -1494,21 +1494,27 @@ async function loadOSM(e) {
     s = `(${n},${t},${a},${r})`,
     o = `[out:json][timeout:25];(way["building"]${s};way["highway"]["name"]${s};way["natural"="coastline"]${s};way["natural"="water"]${s};way["waterway"~"^(river|stream)$"]${s};way["power"="line"]${s};);out geom;`;
   let i = null;
-  for (const e of [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-  ])
-    try {
-      i = await NET.get(e, {
-        method: "POST",
-        body: "data=" + encodeURIComponent(o),
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        timeout: 20,
-      });
-      break;
-    } catch (r) {}
+  // spør alle speilene samtidig og bruk første gyldige svar (hovedserveren er ofte nede eller treg)
+  try {
+    i = await Promise.any(
+      [
+        "https://overpass-api.de/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+      ].map((u) =>
+        NET.get(u, {
+          method: "POST",
+          body: "data=" + encodeURIComponent(o),
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          timeout: 50,
+        }).then((j) => {
+          if (!j || !Array.isArray(j.elements)) throw new Error("ugyldig svar");
+          return j;
+        }),
+      ),
+    );
+  } catch (r) {}
   if (!i) throw new Error("OpenStreetMap svarte ikke");
   let l = 1 / 0,
     d = 1 / 0,
