@@ -4122,7 +4122,8 @@ function genFront(N) {
   if (!rib.length) return null;
   const mL = minLotA(),
     tot = rib.reduce((x, r) => x + r.A, 0),
-    cap = rib.map((r) => Math.max(1, Math.floor(r.A / (0.98 * mL)))),
+    // ingen øvre grense: brukeren bestemmer antallet, reglene sjekkes etterpå
+    cap = rib.map(() => 1 / 0),
     want = rib.map((r) => (N * r.A) / tot),
     a = want.map((x, i) => Math.min(cap[i], Math.max(0, Math.floor(x))));
   let left = N - a.reduce((x, y) => x + y, 0);
@@ -4205,6 +4206,36 @@ function genFront(N) {
     });
     bi >= 0 && (lots[bi] = Geo.union([lots[bi], piece]) || lots[bi]);
   });
+  return exactLots(lots, N);
+}
+// sørg for nøyaktig N tomter: del de største (helst så begge halvdeler når veien), slå sammen de minste
+function touchesRoad(g) {
+  return accessRoads().some((r) => Geo.minDist(r.geom, g) - (r.mine ? r.w / 2 : 0) <= (r.mine ? 1.2 : 8));
+}
+function exactLots(lots, N) {
+  lots = lots.filter(Boolean);
+  for (let guard = 0; lots.length < N && guard < 300; guard++) {
+    let bi = 0;
+    lots.forEach((g, k) => Geo.area(g) > Geo.area(lots[bi]) && (bi = k));
+    const g = lots[bi],
+      a = lotAxis(g),
+      tries = [a + Math.PI / 2, a].map((t) => splitEq(g, [Math.cos(t), Math.sin(t)], 2).geoms.filter(Boolean)).filter((x) => 2 === x.length);
+    if (!tries.length) break;
+    const pick = tries.find((x) => x.every(touchesRoad)) || tries[tries.length - 1];
+    lots.splice(bi, 1, ...pick);
+  }
+  for (; lots.length > N && lots.length > 1; ) {
+    let si = 0;
+    lots.forEach((g, k) => Geo.area(g) < Geo.area(lots[si]) && (si = k));
+    const sm = lots.splice(si, 1)[0],
+      bp = Geo.buffer(sm, 0.8);
+    let bi = 0, bv = -1;
+    lots.forEach((l, k) => {
+      const v = Geo.area(Geo.inter(bp, l));
+      v > bv && ((bv = v), (bi = k));
+    });
+    lots[bi] = Geo.union([lots[bi], sm]) || lots[bi];
+  }
   return lots;
 }
 
@@ -4215,7 +4246,7 @@ function genCuts(N, ang, method) {
     cuts = [];
   if (!parts.length) return { cuts, partN: [] };
   const tot = parts.reduce((s, o) => s + o.A, 0),
-    cap = parts.map((o) => Math.floor(o.A / (0.98 * mL))),
+    cap = parts.map(() => 1 / 0),
     want = parts.map((o) => (N * o.A) / tot),
     a = want.map((x, i) => Math.min(cap[i], Math.floor(x)));
   let left = N - a.reduce((s, x) => s + x, 0);
@@ -5724,7 +5755,7 @@ function renderTFOut() {
   $("#tfN") && document.activeElement !== $("#tfN") && ($("#tfN").value = tf.n || "");
   $("#tfRoad") && ($("#tfRoad").textContent = "✎ " + (myRoads().length ? "Endre felles vei" : "Tegn felles vei"));
   $("#tfRoadInfo") && ($("#tfRoadInfo").textContent = myRoads().length ? `${myRoads().length} vei${myRoads().length > 1 ? "er" : ""} tegnet, ${fmt(Geo.area(Geo.inter(roadPoly(), D.plot)))} m². Tomtene legges langs veien.` : "Tegn adkomstveien selv på plankartet – med finger eller mus.");
-  $("#tfLim") && ($("#tfLim").textContent = `maks ${tfLimit()}${"plan" !== tf.plan && tfMax() > tfLimit() ? " uten regulering" : ""}`);
+  $("#tfLim") && (($("#tfLim").textContent = `reglene gir ${tfLimit()}${"plan" !== tf.plan && tfMax() > tfLimit() ? " uten regulering" : ""}`), $("#tfLim").classList.toggle("over", (tf.n || 0) > tfLimit()));
   seg("tfMeth", tf.method);
   seg("tfEtg", tf.etg);
   seg("tfType", tf.type || "ene");
@@ -5759,7 +5790,7 @@ function renderTFOut() {
 function wireTF() {
   const tf = tfDefaults(),
     on = (id, ev, f) => $("#" + id) && ($("#" + id)[ev] = f),
-    redo = () => (D.lots ? tfRun() : renderTFOut());
+    redo = () => tfRun();
   tf.n = tf.n || Math.min(tfLimit(), Math.max(2, Math.min(3, tfMax())));
   on("tfMinus", "onclick", () => ((tf.n = Math.max(1, (tf.n || 1) - 1)), redo()));
   on("tfPlus", "onclick", () => ((tf.n = Math.min(TF_MAXN, (tf.n || 1) + 1)), redo()));
