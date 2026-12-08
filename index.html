@@ -181,4 +181,49 @@ body.inreport #report{max-width:none;margin:0;padding:0}
  .dl,.dlh,.pa,.tft .tfb,.viewsw,.mtools,.legbox,.infocard,#paneDet{display:none!important}
  .vd p{display:block}
 }
-</style> </head> <body> <header class="top"> <div class="logo" id="home" title="Ny mulighetsstudie"> <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect x=".75" y=".75" width="32.5" height="32.5" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 26V14.5L17 7l10 7.5V26" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M7 26h20" stroke="currentColor" stroke-width="1.5"/><path d="M13.5 26v-6.5h7V26" fill="none" stroke="currentColor" stroke-width="1.2"/></svg> <div><div><span class="w1">VÅRDAL</span> <span class="w2">ARKITEKTER</span></div><div class="sub">Mulighetsstudie</div></div> </div> <div class="sp"></div> <div class="search sm" id="topSearch" style="display:none"><input id="q2" placeholder="Adresse eller kommune gnr/bnr" autocomplete="off"><button class="go" id="go2">Analyser</button><div class="hits" id="hits2"></div></div> </header> <main id="landing"><div class="lw"> <h1>Hva kan bygges på tomten?</h1> <p class="lead">Skriv adresse eller gnr/bnr. Du ser byggbart areal på kartet, reglene fra planen, og hvor mange tomter og boliger det er plass til.</p> <div class="search" id="mainSearch"><input id="q" placeholder="Adresse, eller kommune gnr/bnr" autocomplete="off" autofocus aria-label="Adresse eller gnr/bnr"><button class="go" id="go">Analyser</button><div class="hits" id="hits"></div></div> <div class="ex">Prøv: <button data-ex="Oternesveien 61">Oternesveien 61</button><button data-ex="Myrveien 6, Nøtterøy">Myrveien 6, Nøtterøy</button><button data-ex="Ekornstien 7, Revetal">Ekornstien 7, Revetal</button></div> <div class="recent" id="recent"></div> <div class="note" id="envNote" style="display:none"></div> </div></main> <div id="progress"><h2>Analyserer tomten</h2><div class="addr" id="pAddr"></div><div id="steps"></div></div> <div id="report"></div> <div class="toast" id="toast"></div> <script src="app.js?v=6"></script> </body> </html> 
+/* ===== v7: veitegning, store felt, mobil ===== */
+.stp input{width:46px;border:0;text-align:center;font:inherit;font-size:16px;font-weight:600;background:none;-moz-appearance:textfield;padding:0}
+.stp input::-webkit-outer-spin-button,.stp input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.btn.road{border-style:dashed;border-color:var(--acc);color:var(--acc);font-weight:600}
+.btn.road:hover{background:var(--accs)}
+.tfrow input[type=range]{flex:1;min-width:90px;accent-color:var(--acc)}
+.roadbar{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:6;width:min(720px,calc(100% - 24px));background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(20,30,25,.16);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.roadbar .rb-t{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.roadbar .rb-t b{font-size:15px}
+.roadbar .rb-t span{font-size:13px;color:var(--muted)}
+.roadbar .rb-c{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.roadbar .rb-a{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.roadbar .btn:disabled{opacity:.4}
+.roadbar .seg button{padding:6px 10px}
+body.roadmode .mtools,body.roadmode .legbox,body.roadmode .infocard,body.roadmode .maphint,body.roadmode .viewsw{display:none!important}
+body.roadmode #map{cursor:crosshair}
+body.roadmode .tfw-l,body.roadmode .tfw-r{opacity:.45;pointer-events:none}
+@media (pointer:coarse){
+ .btn,.btn.sm{min-height:40px}
+ .seg button{min-height:38px;padding-left:12px;padding-right:12px}
+ .stp button{width:42px;height:40px}
+ .mapbtns button{width:42px;height:42px}
+}
+@media (max-width:900px){
+ .tfw-h{flex-wrap:wrap;gap:8px;padding:8px 12px}
+ .tfw-ti span{display:none}
+ .tfw-st{order:3;flex-basis:100%;justify-content:flex-start;overflow-x:auto;flex-wrap:nowrap;white-space:nowrap;gap:12px}
+ .tfw-b{display:flex;flex-direction:column;overflow:auto}
+ .tfw-m{order:-1;flex:none;height:58vh;min-height:320px}
+ .tfw-m #map{min-height:0}
+ .tfw-l,.tfw-r{overflow:visible;border:0;border-top:1px solid var(--line);max-height:none}
+ .tfw .tfalts{grid-template-columns:1fr 1fr}
+ .roadbar{bottom:10px;padding:10px}
+ .roadbar .rb-a{margin-left:0;width:100%}
+ .roadbar .rb-a .pri{margin-left:auto}
+ .roadbar .seg{width:100%;display:flex}
+ .roadbar .seg button{flex:1;font-size:12.5px;padding:8px 4px}
+ body.roadmode .stage{height:78vh}
+}
+.resumed{font-size:13px;color:#3e4642;background:var(--accs);border-radius:10px;padding:10px 12px;margin:14px 0 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.resumed .ib{margin-left:auto}
+.tfw #info:empty,.tfw #tfInfoBox:empty{display:none}
+@media (max-width:900px){.tfw-r{order:0}.tfw-l{order:1}}
+.ck.sub{margin-left:24px}
+.lotbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+</style> </head> <body> <header class="top"> <div class="logo" id="home" title="Ny mulighetsstudie"> <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect x=".75" y=".75" width="32.5" height="32.5" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 26V14.5L17 7l10 7.5V26" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M7 26h20" stroke="currentColor" stroke-width="1.5"/><path d="M13.5 26v-6.5h7V26" fill="none" stroke="currentColor" stroke-width="1.2"/></svg> <div><div><span class="w1">VÅRDAL</span> <span class="w2">ARKITEKTER</span></div><div class="sub">Mulighetsstudie</div></div> </div> <div class="sp"></div> <div class="search sm" id="topSearch" style="display:none"><input id="q2" placeholder="Adresse eller kommune gnr/bnr" autocomplete="off"><button class="go" id="go2">Analyser</button><div class="hits" id="hits2"></div></div> </header> <main id="landing"><div class="lw"> <h1>Hva kan bygges på tomten?</h1> <p class="lead">Skriv adresse eller gnr/bnr. Du ser byggbart areal på kartet, reglene fra planen, og hvor mange tomter og boliger det er plass til.</p> <div class="search" id="mainSearch"><input id="q" placeholder="Adresse, eller kommune gnr/bnr" autocomplete="off" autofocus aria-label="Adresse eller gnr/bnr"><button class="go" id="go">Analyser</button><div class="hits" id="hits"></div></div> <div class="ex">Prøv: <button data-ex="Oternesveien 61">Oternesveien 61</button><button data-ex="Myrveien 6, Nøtterøy">Myrveien 6, Nøtterøy</button><button data-ex="Ekornstien 7, Revetal">Ekornstien 7, Revetal</button></div> <div class="recent" id="recent"></div> <div class="note" id="envNote" style="display:none"></div> </div></main> <div id="progress"><h2>Analyserer tomten</h2><div class="addr" id="pAddr"></div><div id="steps"></div></div> <div id="report"></div> <div class="toast" id="toast"></div> <script src="app.js?v=7"></script> </body> </html> 
