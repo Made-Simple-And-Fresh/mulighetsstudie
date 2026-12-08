@@ -2372,7 +2372,7 @@ function compute() {
   const e = D.F, t = D.plot, n = D.area, r = D.params;
   // avstandsregler som ikke står i plandataene
   null == r.husAvst && (r.husAvst = 8);
-  null == r.veiAvst && (r.veiAvst = 4);
+  null == r.husVei && (r.husVei = 0);
   null == r.garNabo && (r.garNabo = 1);
   void 0 === r.mua && (r.mua = D.kommune && D.kommune.mua ? D.kommune.mua.ene : null);
   e.roads.forEach((e) => {
@@ -2389,10 +2389,6 @@ function compute() {
       t && s.push({ what: `Byggegrense mot ${roadRef(e)} (${e.setback} m fra senterlinje, veglova)`, g: t });
     }
   });
-  if (myRoads().length) {
-    const z = roadSetPoly(r.veiAvst);
-    z && s.push({ what: `Avstand til felles vei (${fm1(r.veiAvst)} m fra veikant)`, g: z, mine: !0 });
-  }
   e.nve.forEach((e) => {
     e.geom && e.areaIn > 0.5 && ("flom" === e.kind || /faresone|kartlagt/i.test(e.name)) && s.push({ what: e.name, g: e.geom });
   });
@@ -2676,7 +2672,7 @@ function render(e) {
     <div id="paneList">${paneHTML(r, o, s)}</div>
     <div id="paneDet" hidden><button class="back" id="detBack">‹ Tilbake</button><h2 id="detTitle"></h2><div id="detBody"></div></div>
     <div id="pSecs">
-  <section class="s" data-k="regler"><h2>Bestemmelser lagt til grunn</h2>${regelHTML()}</section>\n\n  <section class="s"><h2><span class="n">04</span>Mulighet</h2><p class="lead">Forslag til hva som kan bygges, beregnet fra tomteareal, utnyttelse og avstandskrav. Juster forutsetningene hvis planbestemmelsene sier noe annet.</p>\n    <div class="params noprint">\n      <label>BYA %<input type="number" id="pBya" value="${D.params.bya ?? ""}" step="1" min="0" max="100"></label>\n      <label>eller maks BYA m²<input type="number" id="pByaM2" value="${D.params.byaM2 ?? ""}" step="5" min="0"></label>\n      <label>Tak BYA m²<input type="number" id="pByaMax" value="${D.params.byaMax ?? ""}" step="5" min="0" placeholder="ingen"></label>\n      <label>Avstand nabogrense (m)<input type="number" id="pNabo" value="${D.params.nabo}" step="0.5" min="0"></label>\n      <label>Maks gesims (m)<input type="number" id="pGes" value="${D.params.gesims}" step="0.5"></label>\n      <label>Maks møne (m)<input type="number" id="pMone" value="${D.params.mone}" step="0.5"></label>\n      <label>Min. tomt ved deling (m²)<input type="number" id="pMin" value="${D.params.minTomt ?? ""}" step="50"></label>\n      <label>Nye tomter uten plan<input type="number" id="pNy" value="${D.params.nyeTomter ?? ""}" step="1" min="0" placeholder="ukjent"></label>\n      <label>Mellom boliger (m)<input type="number" id="pHus" value="${D.params.husAvst ?? 8}" step="0.5" min="0"></label>\n      <label>Bolig til felles vei (m)<input type="number" id="pVei" value="${D.params.veiAvst ?? 4}" step="0.5" min="0"></label>\n      <label>Uteareal per boenhet (m²)<input type="number" id="pMua" value="${D.params.mua ?? ""}" step="10" min="0" placeholder="ikke sjekket"></label>\n      <label>&nbsp;<button class="btn dark" id="pApply">Beregn på nytt</button></label></div>\n    <div class="bestem noprint"><div><b>Planbestemmelser</b><span>Last opp bestemmelsene som PDF, eller lim inn teksten. Verktøyet finner utnyttelse, høyder, takvinkel og avstander og fyller inn feltene over.</span></div>\n      <div class="bbtn"><label class="btn">Velg PDF<input type="file" id="bFile" accept=".pdf,.txt" hidden></label><button class="btn" id="bPaste">Lim inn tekst</button></div>\n      <textarea id="bText" placeholder="Lim inn planbestemmelsene her …" style="display:none"></textarea><div id="bRes"></div></div>\n    <div class="cards" id="typ"></div></section>\n\n  <section class="s"><h2><span class="n">05</span>Plangrunnlag</h2><p class="lead">Fra nasjonal arealplanbase (DiBK). Planbestemmelsene må leses i kommunens planinnsyn: der står krav til høyder, takform, utnyttelse og avstander.</p>\n    <div class="panel"><table class="t"><tr><th>Plan</th><th>Type</th><th>Ikrafttredelse</th><th>Andel av tomt</th></tr>${
+  <section class="s" data-k="regler"><h2>Bestemmelser lagt til grunn</h2>${regelHTML()}</section>\n\n  <section class="s"><h2><span class="n">04</span>Mulighet</h2><p class="lead">Forslag til hva som kan bygges, beregnet fra tomteareal, utnyttelse og avstandskrav. Juster forutsetningene hvis planbestemmelsene sier noe annet.</p>\n    <div class="params noprint">\n      <label>BYA %<input type="number" id="pBya" value="${D.params.bya ?? ""}" step="1" min="0" max="100"></label>\n      <label>eller maks BYA m²<input type="number" id="pByaM2" value="${D.params.byaM2 ?? ""}" step="5" min="0"></label>\n      <label>Tak BYA m²<input type="number" id="pByaMax" value="${D.params.byaMax ?? ""}" step="5" min="0" placeholder="ingen"></label>\n      <label>Avstand nabogrense (m)<input type="number" id="pNabo" value="${D.params.nabo}" step="0.5" min="0"></label>\n      <label>Maks gesims (m)<input type="number" id="pGes" value="${D.params.gesims}" step="0.5"></label>\n      <label>Maks møne (m)<input type="number" id="pMone" value="${D.params.mone}" step="0.5"></label>\n      <label>Min. tomt ved deling (m²)<input type="number" id="pMin" value="${D.params.minTomt ?? ""}" step="50"></label>\n      <label>Nye tomter uten plan<input type="number" id="pNy" value="${D.params.nyeTomter ?? ""}" step="1" min="0" placeholder="ukjent"></label>\n      <label>Mellom boliger (m)<input type="number" id="pHus" value="${D.params.husAvst ?? 8}" step="0.5" min="0"></label>\n      <label>Bolig til felles vei (m)<input type="number" id="pVei" value="${D.params.husVei ?? 0}" step="0.5" min="0"></label>\n      <label>Uteareal per boenhet (m²)<input type="number" id="pMua" value="${D.params.mua ?? ""}" step="10" min="0" placeholder="ikke sjekket"></label>\n      <label>&nbsp;<button class="btn dark" id="pApply">Beregn på nytt</button></label></div>\n    <div class="bestem noprint"><div><b>Planbestemmelser</b><span>Last opp bestemmelsene som PDF, eller lim inn teksten. Verktøyet finner utnyttelse, høyder, takvinkel og avstander og fyller inn feltene over.</span></div>\n      <div class="bbtn"><label class="btn">Velg PDF<input type="file" id="bFile" accept=".pdf,.txt" hidden></label><button class="btn" id="bPaste">Lim inn tekst</button></div>\n      <textarea id="bText" placeholder="Lim inn planbestemmelsene her …" style="display:none"></textarea><div id="bRes"></div></div>\n    <div class="cards" id="typ"></div></section>\n\n  <section class="s"><h2><span class="n">05</span>Plangrunnlag</h2><p class="lead">Fra nasjonal arealplanbase (DiBK). Planbestemmelsene må leses i kommunens planinnsyn: der står krav til høyder, takform, utnyttelse og avstander.</p>\n    <div class="panel"><table class="t"><tr><th>Plan</th><th>Type</th><th>Ikrafttredelse</th><th>Andel av tomt</th></tr>${
     t.plans.length
       ? t.plans
           .sort((e, t) => (e.kind > t.kind ? -1 : 1) || t.share - e.share)
@@ -2749,7 +2745,7 @@ function render(e) {
         minTomt: e("#pMin") ?? 600,
         nyeTomter: e("#pNy"),
         husAvst: e("#pHus") ?? 8,
-        veiAvst: e("#pVei") ?? 4,
+        husVei: e("#pVei") ?? 0,
         garNabo: D.params.garNabo ?? 1,
         mua: e("#pMua"),
       }),
@@ -3216,7 +3212,7 @@ function parseBest(e) {
       (e) => r(e[1]),
     ),
     s(
-      "veiAvst",
+      "husVei",
       "Avstand til vei (m)",
       [
         /(\d{1,2}(?:[.,]\d)?)\s*m(?:eter)?\s+(?:fra|til|mot)\s+(?:formålsgrense\s+(?:for|til)\s+)?(?:privat\s+|felles\s+|regulert\s+)?(?:vei|veg|kjøreveg|kjørevei|adkomstvei|adkomstveg)/i,
@@ -3242,7 +3238,7 @@ function applyBest(e) {
       nabo: "#pNabo",
       minTomt: "#pMin",
       mua: "#pMua",
-      veiAvst: "#pVei",
+      husVei: "#pVei",
     },
     n = $("#bRes");
   e.length
@@ -4349,8 +4345,7 @@ function refreshLot(l) {
   const p = D.params;
   l.area = Geo.area(l.g);
   l.fA = D.bygBase ? Geo.area(Geo.inter(l.g, D.bygBase)) : l.area;
-  const inner = Geo.buffer(l.g, -p.nabo);
-  l.byg = D.byg && inner ? Geo.inter(D.byg, inner) : null;
+  l.byg = lotByg(l.g);
   l.bygA = Geo.area(l.byg);
   let m = null != p.byaM2 && p.byaM2 > 0 ? p.byaM2 : ((p.bya || 0) / 100) * l.fA;
   p.byaMax > 0 && (m = Math.min(m, p.byaMax));
@@ -4500,6 +4495,22 @@ function lotAccess(l) {
   best.ang = n > 0.1 ? Math.atan2(v[1], v[0]) : D.lotAng || 0;
   return best;
 }
+// byggbart på en tomt: 4 m fra nabogrensene, men veien vi har tegnet er ikke nabogrense
+function lotByg(g) {
+  const p = D.params,
+    rp = roadPoly();
+  if (!D.byg) return null;
+  let inner;
+  if (rp && Geo.minDist(rp, g) < 0.5) {
+    const u = Geo.union([g, rp]),
+      ib = u && Geo.buffer(u, -p.nabo);
+    inner = ib ? Geo.inter(ib, g) : null;
+    inner && (inner = Geo.diff(inner, rp));
+    const hv = p.husVei ?? 0;
+    hv > 0 && inner && (inner = Geo.diff(inner, roadSetPoly(hv)));
+  } else inner = Geo.buffer(g, -p.nabo);
+  return inner ? Geo.inter(D.byg, inner) : null;
+}
 // lokal boks rundt en geometri (for raske nabo-søk)
 function bboxL(g) {
   const pts = P2(g).flat(2);
@@ -4586,6 +4597,13 @@ function sitePlan(l, tf, avoid) {
   if (want < 40) return void (l.noRoom = "Maks BYA går med til parkering");
   let H0 = l.byg;
   avoid && H0 && (H0 = Geo.diff(H0, avoid));
+  // med tegnet vei: hold boligen 6,5 m fra veikanten så innkjøring og p-plasser får plass foran
+  const drive = !tf.park && acc && acc.road && acc.road.mine;
+  if (drive && H0) {
+    const z = roadSetPoly(6.5),
+      H1 = z ? Geo.diff(H0, z) : H0;
+    H1 && Geo.area(H1) > 60 && (H0 = H1);
+  }
   let H = H0;
   used && H && (H = Geo.diff(H, Geo.buffer(used, 1.5)));
   D.prop = null;
@@ -4602,12 +4620,95 @@ function sitePlan(l, tf, avoid) {
   l.prop.etg = tf.etg;
   l.prop.type = tf.type || "ene";
   l.prop.u = T.u;
+  drive && drivePlan(l);
 }
+// ===== Innkjøring med 2 p-plasser fra tegnet vei til boligen =====
+// Stilren løsning: oppstillingsplass (5 × 5,5 m) foran husets side mot veien, og en rett innkjøring til veikanten.
+function drivePlan(l) {
+  l.drv = null;
+  const acc = l.acc,
+    h = l.prop;
+  if (!acc || !acc.road || !acc.road.mine || !h) return;
+  const Pg = P2(l.g),
+    houseP = fpoly(h.rc),
+    W = 5,
+    Dp = 5.5,
+    gap = 0.5,
+    tgt = acc.Re || acc.E;
+  // husets sider, sortert etter hvor godt de vender mot veien
+  const sides = [0, 1, 2, 3]
+    .map((i) => {
+      const p = h.rc[i],
+        q = h.rc[(i + 1) % 4],
+        m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2],
+        t = [q[0] - p[0], q[1] - p[1]],
+        len = Math.hypot(...t),
+        u = [t[0] / len, t[1] / len];
+      let n = [u[1], -u[0]];
+      (n[0] * (m[0] - h.c[0]) + n[1] * (m[1] - h.c[1]) < 0) && (n = [-n[0], -n[1]]);
+      const v = [tgt[0] - m[0], tgt[1] - m[1]],
+        dv = Math.hypot(...v) || 1;
+      return { p, q, m, u, n, len, face: (n[0] * v[0] + n[1] * v[1]) / dv };
+    })
+    .sort((a, b) => b.face - a.face);
+  const inLot = (rc) => rectIn(rc, Pg);
+  for (const s of sides.slice(0, 2)) {
+    if (s.len < W - 0.01 && s.face < 0.3) continue;
+    // plasser p-plassen så nær veipunktet som mulig langs siden
+    const tp = (tgt[0] - s.p[0]) * s.u[0] + (tgt[1] - s.p[1]) * s.u[1],
+      lo = Math.min(W / 2, s.len / 2),
+      hi = Math.max(s.len - W / 2, s.len / 2),
+      offs = [Math.max(lo, Math.min(hi, tp)), lo, hi, s.len / 2];
+    for (const o of offs) {
+      const base = [s.p[0] + s.u[0] * o, s.p[1] + s.u[1] * o],
+        c = [base[0] + s.n[0] * (gap + Dp / 2), base[1] + s.n[1] * (gap + Dp / 2)],
+        a = Math.atan2(s.u[1], s.u[0]),
+        rc = rect(c[0], c[1], W, Dp, a);
+      if (!inLot(rc)) continue;
+      // innkjøring: fra p-plassens ytterkant rett mot nærmeste punkt på veikanten
+      const f = [c[0] + s.n[0] * (Dp / 2), c[1] + s.n[1] * (Dp / 2)];
+      let drv = null,
+        len = 0;
+      try {
+        const R = L(turf.nearestPointOnLine(acc.road.geom, turf.point(LL(f)), { units: "meters" }).geometry.coordinates),
+          v = [R[0] - f[0], R[1] - f[1]],
+          d = Math.hypot(...v),
+          e = Math.max(0, d - acc.road.w / 2 + 0.3);
+        len = e;
+        if (e > 0.4) {
+          const u = [v[0] / d, v[1] / d],
+            g = [f[0] + u[0] * e, f[1] + u[1] * e],
+            k = [-u[1] * 1.75, u[0] * 1.75],
+            ring = [
+              [f[0] + k[0] - u[0] * 0.3, f[1] + k[1] - u[1] * 0.3],
+              [g[0] + k[0], g[1] + k[1]],
+              [g[0] - k[0], g[1] - k[1]],
+              [f[0] - k[0] - u[0] * 0.3, f[1] - k[1] - u[1] * 0.3],
+            ];
+          drv = Geo.diff(turf.polygon([ring.concat([ring[0]]).map(LL)]), houseP);
+          // innkjøringen må ligge på egen tomt (eller i veien)
+          const out = drv ? Geo.area(Geo.diff(drv, Geo.union([Geo.buffer(l.g, 0.3), roadPoly()].filter(Boolean)))) : 0;
+          if (out > 1.5) continue;
+        }
+      } catch (err) {
+        continue;
+      }
+      if (len > 25) continue;
+      l.pad = { rc, c, w: W, d: Dp, a, area: W * Dp, n: 2, drive: !0 };
+      l.drv = drv;
+      l.drvLen = len;
+      return;
+    }
+  }
+}
+
 function siteSVG(l, o) {
   let d = "";
-  const rc = (r) => "M" + r.map(sv).join("L") + "Z";
+  const rc = (r) => "M" + r.map(sv).join("L") + "Z",
+    pth = (g) => P2(g).map((e) => e.map((e) => "M" + e.map(sv).join("L") + "Z").join("")).join("");
+  if (l.drv) d += `<path d="${pth(l.drv)}" fill="#d6d2ca" stroke="none" style="pointer-events:none"/>`;
   if (l.pad) {
-    d += `<path d="${rc(l.pad.rc)}" fill="#cfccc4" stroke="#6b6862" stroke-width="${0.15 * o}" data-pad="${l.k}" style="pointer-events:none"/>`;
+    d += `<path d="${rc(l.pad.rc)}" fill="${l.pad.drive ? "#d6d2ca" : "#cfccc4"}" stroke="${l.pad.drive ? "#a29d93" : "#6b6862"}" stroke-width="${(l.pad.drive ? 0.1 : 0.15) * o}" data-pad="${l.k}" style="pointer-events:none"/>`;
     // p-plass-striper langs lengste side
     const ex = [Math.cos(l.pad.a), Math.sin(l.pad.a)], ey = [-ex[1], ex[0]], w = l.pad.w, dd = l.pad.d,
       long = w >= dd, n = l.pad.n || 1;
@@ -4675,8 +4776,7 @@ function makeLots(reset) {
     if (!geom) return null;
     const area = Geo.area(geom),
       fA = D.bygBase ? Geo.area(Geo.inter(geom, D.bygBase)) : area,
-      inner = Geo.buffer(geom, -p.nabo),
-      byg = D.byg && inner ? Geo.inter(D.byg, inner) : null,
+      byg = lotByg(geom),
       bygA = Geo.area(byg);
     let maxBYA = null != p.byaM2 && p.byaM2 > 0 ? p.byaM2 : ((p.bya || 0) / 100) * fA;
     p.byaMax > 0 && (maxBYA = Math.min(maxBYA, p.byaMax));
@@ -4763,6 +4863,7 @@ function lotChecks() {
       const tn = (BOLIGTYPE[tf.type || "ene"] || BOLIGTYPE.ene).navn;
       c.push(l.prop ? ["ok", `${tn} ${fmt(l.prop.w, 1)}×${fmt(l.prop.d, 1)} m`] : ["bad", l.noRoom || `${tn} får ikke plass`]);
       if (l.prop) {
+        l.pad && l.pad.drive && c.push(["ok", `Innkjøring fra felles vei${l.drvLen > 0.4 ? ` (${fmt(l.drvLen, 1)} m)` : ""} med 2 p-plasser`]);
         const got = (l.gar ? 2 : 0) + (l.pad ? l.pad.n : 0);
         tf.park && c.push(got >= (l.req || 2) && !l.parkClash ? ["ok", `${got} p-plasser${l.gar ? " (garasje + oppstilling)" : ""}`] : ["warn", `Parkering: ${got} av ${l.req || 2} plasser får plass`]);
         const nd = houseGapTo(l);
@@ -5152,11 +5253,12 @@ function drawOverlay(x, N, ext) {
   D.showHouse &&
     (D.lots || []).forEach((l) => {
       if (!l) return;
+      l.drv && (path(l.drv), (x.fillStyle = "#c9c5bd"), x.fill("nonzero"));
       if (l.pad) {
         x.beginPath();
         l.pad.rc.forEach((q, i) => (i ? x.lineTo(...P(q)) : x.moveTo(...P(q))));
         x.closePath();
-        x.fillStyle = "#bdbab3";
+        x.fillStyle = "#c9c5bd";
         x.fill();
       }
     });
@@ -5259,7 +5361,7 @@ function regelHTML() {
   const vl = D.F.roads.filter((r) => r.setback > 0);
   rows.push([
     "Avstand til vei",
-    `${vl.length ? vl.map((r) => `${esc(roadRef(r))}: ${r.setback} m fra senterlinje (veglova § 29)`).join("<br>") + "<br>" : D.regulert ? "Offentlig vei: byggegrense i reguleringsplanen<br>" : ""}Felles/privat vei dere tegner: ${fm1(p.veiAvst ?? 4)} m fra veikant`,
+    `${vl.length ? vl.map((r) => `${esc(roadRef(r))}: ${r.setback} m fra senterlinje (veglova § 29)`).join("<br>") + "<br>" : D.regulert ? "Offentlig vei: byggegrense i reguleringsplanen<br>" : ""}Felles vei dere tegner: flytter ikke byggegrensene${(p.husVei ?? 0) > 0 ? `, men boligene holdes ${fm1(p.husVei)} m fra veikanten` : ""}`,
     src("std"),
   ]);
   p.mua > 0 && rows.push(["Uteoppholdsareal", `${fmt(p.mua)} m² per boenhet`, ""]);
@@ -5445,6 +5547,7 @@ function tfThumb(a) {
   a.lots.forEach((l) => l && (d += `<path d="${path(l.g)}" fill="${l.col}" fill-opacity=".22" stroke="${l.col}" stroke-width="${0.9 * o}" fill-rule="evenodd"/>`));
   a.lots.forEach((l) => {
     if (!l) return;
+    l.drv && (d += `<path d="${path(l.drv)}" fill="#cfccc4"/>`);
     l.pad && (d += `<path d="${rc(l.pad.rc)}" fill="#cfccc4"/>`);
     l.prop && (d += `<path d="${rc(l.prop.rc)}" fill="#e8964a" stroke="#8a4a10" stroke-width="${0.5 * o}"/>`);
     l.gar && (d += `<path d="${rc(l.gar.rc)}" fill="#b9b3a8" stroke="#5f5a52" stroke-width="${0.4 * o}"/>`);
@@ -5524,7 +5627,7 @@ function tfWinHTML() {
       </div>
       <div class="tg"><h5>4 · Avstander</h5>
         <div class="tfrow"><span class="tfl">Mellom boliger</span><input type="range" id="tfGap" min="4" max="20" step="0.5" value="${D.params.husAvst ?? 8}"><b id="tfGapV">${fm1(D.params.husAvst ?? 8)} m</b></div>
-        <div class="tfrow"><span class="tfl">Til felles vei</span><input type="number" id="tfVei" min="0" max="15" step="0.5" value="${D.params.veiAvst ?? 4}" style="width:60px"><span class="hint">m fra veikant</span></div>
+        <div class="tfrow"><span class="tfl">Til felles vei</span><input type="number" id="tfVei" min="0" max="15" step="0.5" value="${D.params.husVei ?? 0}" style="width:60px"><span class="hint">m fra veikant (0 = ingen krav)</span></div>
         <div class="tfrow"><span class="tfl">Til nabogrense</span><input type="number" id="tfNabo" min="0" max="15" step="0.5" value="${D.params.nabo}" style="width:60px"><span class="hint">m (pbl § 29-4)</span></div>
         <p class="hint">8 m mellom boliger er TEK17s krav uten brannvegg. Garasje under 50 m² kan stå 1 m fra nabogrensen.</p>
         <label class="ck"><input type="checkbox" id="tfLek" ${tf.lek !== !1 ? "checked" : ""}> Sett av lekeplass når antall boenheter krever det</label>
@@ -5674,7 +5777,7 @@ function wireTF() {
   };
   on("tfGap", "oninput", (e) => $("#tfGapV") && ($("#tfGapV").textContent = fm1(+e.target.value) + " m"));
   on("tfGap", "onchange", (e) => ((D.params.husAvst = +e.target.value), reRules()));
-  on("tfVei", "onchange", (e) => ((D.params.veiAvst = Math.max(0, num(e.target.value) ?? 4)), reRules()));
+  on("tfVei", "onchange", (e) => ((D.params.husVei = Math.max(0, num(e.target.value) ?? 0)), reRules()));
   on("tfNabo", "onchange", (e) => ((D.params.nabo = Math.max(0, num(e.target.value) ?? 4)), reRules()));
   document.querySelectorAll("#tfPlan button").forEach((b) => (b.onclick = () => ((tf.plan = b.dataset.v), D.lots ? (D.tfExpertRan ? tfExpert() : tfRun()) : renderTFOut())));
   document.querySelectorAll("#tfMeth button").forEach((b) => (b.onclick = () => ((tf.method = b.dataset.v), D.lots ? ((D.tfSel = -1), makeLots(!0), tfRefresh()) : renderTFOut())));
@@ -5921,8 +6024,8 @@ function roadsSVG() {
     pth = (g) => P2(g).map((e) => e.map((e) => "M" + e.map(sv).join("L") + "Z").join("")).join(""),
     rp = roadPoly();
   let d = "";
-  if (!D.roadMode && (D.params.veiAvst ?? 4) > 0 && D.layers.byg) {
-    const z = roadSetPoly(D.params.veiAvst ?? 4);
+  if (!D.roadMode && (D.params.husVei ?? 0) > 0 && D.layers.byg) {
+    const z = roadSetPoly(D.params.husVei ?? 0);
     z && (d += `<path d="${pth(z)}" fill="none" stroke="#8a8478" stroke-width="${0.12 * o}" stroke-dasharray="${0.6 * o} ${0.5 * o}" style="pointer-events:none"/>`);
   }
   rp && (d += `<path d="${pth(rp)}" fill="#cfcac0" stroke="#7d786e" stroke-width="${0.16 * o}" style="pointer-events:none"/>`);
@@ -6141,6 +6244,8 @@ function applyHouseEdits() {
         pr = mkProp(h.c, h.w, h.d, h.a, cur || { etg: tfDefaults().etg });
       if (!rectIn(pr.rc, P)) return void delete e[kind];
       null == k || k < 0 ? "gar" === kind || (D.prop = pr) : "gar" === kind ? (D.lots[k].gar = pr) : (D.lots[k].prop = pr);
+      // flyttet bolig: legg innkjøring og p-plasser på nytt
+      k >= 0 && "house" === kind && D.lots[k].pad && D.lots[k].pad.drive && ((D.lots[k].pad = null), drivePlan(D.lots[k]));
     });
   };
   D.lots ? D.lots.forEach((l) => l && !l.keepExist && one(l.k)) : one(-1);
@@ -6236,6 +6341,8 @@ document.addEventListener("keydown", (e) => {
 });
 function editCommit() {
   saveStudy();
+  const sl = D.sel && D.lots && D.sel.k >= 0 && D.lots[D.sel.k];
+  sl && sl.prop && (sl.drv || (sl.pad && sl.pad.drive) || (sl.acc && sl.acc.road && sl.acc.road.mine && !tfDefaults().park)) && ((sl.pad = null), drivePlan(sl));
   D.lots && lotChecks();
   D.lots ? (drawLots(), renderLotSide(), renderLotSec(), renderTFOut && renderTFOut()) : drawMap(!0);
   drawSel();
