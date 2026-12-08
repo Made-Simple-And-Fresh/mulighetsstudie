@@ -4260,7 +4260,8 @@ function genCuts(N, ang, method) {
   parts.forEach((P, pi) => {
     const k = a[pi];
     if (k < 2) return;
-    const rd = roadDirNear(P.g),
+    // rutenett følger tegnet vei; striper bruker vinkelen i forslaget (gir ulike varianter)
+    const rd = "grid" === method ? roadDirNear(P.g) : null,
       A = rd ? rd.ang : ang,
       u = [Math.cos(A), Math.sin(A)],
       v = [-u[1], u[0]],
@@ -5452,7 +5453,15 @@ function tfSnap(extra) {
   const o = { method: D.tf.method, ...extra };
   TFKEYS.forEach((k) => (o[k] = "lotCuts" === k && D[k] ? D[k].map((c) => ({ ...c, p: c.p.slice() })) : Array.isArray(D[k]) ? D[k].slice() : D[k]));
   o.stats = tfStats();
-  o.sig = `${o.lotN}|${o.lotLayout}|${Math.round(o.stats.units)}|${Math.round(o.stats.minA / 25)}|${Math.round(o.stats.bra / 10)}`;
+  // signatur: like forslag vises bare én gang (geometrien teller, ikke bare tallene)
+  o.sig = `${o.lotN}|${Math.round(o.stats.units)}|${(D.lots || [])
+    .filter(Boolean)
+    .map((l) => {
+      const c = L(labelPt(l.g));
+      return Math.round(c[0] / 4) + "," + Math.round(c[1] / 4);
+    })
+    .sort()
+    .join(";")}`;
   return o;
 }
 function tfApply(a) {
@@ -5493,10 +5502,33 @@ async function tfSearch(cands, title, merge) {
       console.warn(e);
     }
   }
+  // for få ulike forslag? prøv flere vinkler til vi har minst 4
+  const n0 = cands[0] && cands[0].n;
+  if (!merge && n0 > 1 && out.length < 4) {
+    const tried = new Set(cands.map((c) => c.method + ":" + c.ang.toFixed(3)));
+    for (const c of tfCands(n0, !0)) {
+      if (out.length >= 4 || job !== _tfJob) break;
+      if (tried.has(c.method + ":" + c.ang.toFixed(3))) continue;
+      await new Promise((r) => setTimeout(r, 0));
+      try {
+        D.lotN = c.n;
+        tf.method = c.method;
+        D.lotAng = c.ang;
+        D.lotMain = null;
+        D.lotCuts = null;
+        D.hEdit = {};
+        makeLots(!0);
+        if (!D.lots) continue;
+        const s = tfSnap({ label: c.label });
+        out.some((o) => o.sig === s.sig) || out.push(s);
+      } catch (e) {}
+    }
+  }
   pr && (pr.innerHTML = "");
   out.sort((a, b) => b.stats.score - a.stats.score);
-  // vis ikke varianter uten boliger når andre har boliger
-  const useful = out.some((o) => o.stats.houses > 0) ? out.filter((o) => o.stats.houses > 0 || 1 === o.lotN) : out;
+  // vis helst varianter med boliger, men alltid minst 4 når det finnes
+  const withH = out.some((o) => o.stats.houses > 0) ? out.filter((o) => o.stats.houses > 0 || 1 === o.lotN) : out,
+    useful = withH.length >= 4 ? withH : [...withH, ...out.filter((o) => !withH.includes(o))];
   D.tfAlts = useful.slice(0, 8);
   D.tfSel = D.tfAlts.length ? 0 : -1;
   D.tfAlts.length ? tfApply(D.tfAlts[0]) : ((D.lotN = keepN), makeLots(!0));
@@ -5515,12 +5547,18 @@ function tfCands(n, extra) {
   // langs vei: tomtene vender mot veien (egne veier og vei langs tomten)
   const fr = frontRoads().length > 0;
   fr && c.push({ n, method: "front", ang: ax, label: `${n} tomter langs veien` });
-  if (roads && !extra) return c;
   (big ? angs.slice(0, 2) : angs).forEach((a, i) => {
-    const turn = Math.abs(Math.sin(a - ax)) > 0.7;
-    (!big || 0 === i) && c.push({ n, method: "strips", ang: a, label: `${n} tomter, striper ${turn ? "på langs" : "på tvers"}${extra ? " " + deg(a) + "°" : ""}` });
+    const sn = Math.abs(Math.sin(a - ax)),
+      way = sn > 0.9 ? "på langs" : sn < 0.3 ? "på tvers" : "på skrå";
+    (!big || 0 === i) && c.push({ n, method: "strips", ang: a, label: `${n} tomter, striper ${way}${extra ? " " + deg(a) + "°" : ""}` });
     n >= 4 && (i < 2 || extra) && c.push({ n, method: "grid", ang: a, label: `${n} tomter i rutenett${extra ? " " + deg(a) + "°" : ""}` });
   });
+  // alltid minst 4 varianter å velge mellom
+  for (const d of [-22, 22, 67, 112, -45, 45]) {
+    if (c.length >= 4 || extra) break;
+    const a = ax + (d * Math.PI) / 180;
+    c.push({ n, method: "strips", ang: a, label: `${n} tomter, striper ${deg(a)}°` });
+  }
   return c;
 }
 function tfRun() {
