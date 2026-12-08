@@ -4086,7 +4086,7 @@ function ribbons(R) {
           n = [-g.t[1] * side, g.t[0] * side];
         // gå utover langs normalen: finn inngang til området og hvor langt det går
         let E = null, F = null;
-        for (let d = r.w / 2 + 0.3; d < 75; d += 0.6) {
+        for (let d = r.w / 2 + 0.3; d < 160; d += 0.6) {
           const q = [C[0] + n[0] * d, C[1] + n[1] * d],
             inside = inPolys(q, P);
           if (!E) {
@@ -4169,7 +4169,7 @@ function genFront(N) {
       if (seg.length < 2) continue;
       // forlenget litt inn i veien og utover, så snittet med området blir rent
       const near = rdp(seg.map((q) => [q.C[0] + q.n[0] * (rb.road.w / 2 - 0.2), q.C[1] + q.n[1] * (rb.road.w / 2 - 0.2)]), 0.3),
-        far = rdp(seg.map((q) => [q.F[0] + q.n[0] * 0.4, q.F[1] + q.n[1] * 0.4]), 0.6).reverse();
+        far = rdp(seg.map((q) => [q.F[0] + q.n[0] * 0.75, q.F[1] + q.n[1] * 0.75]), 0.6).reverse();
       let g = mkPoly([...near, ...far]);
       g && (g = Geo.inter(g, R));
       g && used && (g = Geo.diff(g, used));
@@ -4368,6 +4368,76 @@ function parkReq(tf) {
     t = tf.type || "ene";
   return "ene" === t ? b : "utleie" === t ? b + 1 : 2 * b;
 }
+// ===== La areal utenfor byggeformål (LNF o.l.) følge tomtene bak =====
+// Formålsgrensen er ikke nabogrense når arealet bak følger med tomten – da gjelder ikke 4 m.
+function extendLots(strips) {
+  const tf = tfDefaults();
+  if (!1 === tf.lnfFollow) return strips;
+  if (!D.bygBase || D.dispOnly) return strips;
+  const rp = roadPoly(),
+    base = rp ? Geo.diff(D.plot, rp) : D.plot,
+    live = strips.filter(Boolean);
+  if (!base || !live.length) return strips;
+  const used = Geo.union(live),
+    rem = used ? Geo.diff(base, used) : null;
+  if (!rem) return strips;
+  const out = strips.slice(),
+    pieces = rings(rem)
+      .filter((p) => p[0] && p[0].length >= 4)
+      .map((p) => turf.polygon(p))
+      .filter((g) => Geo.area(g) >= 2);
+  // små sømmer mellom tomt og bit lukkes ved å vokse biten litt innenfor ledig areal
+  const seal = (k, g) => {
+    const grown = Geo.inter(Geo.buffer(g, 0.15), base),
+      others = out.filter((o, j) => o && j !== k),
+      free = grown && others.length ? Geo.diff(grown, Geo.union(others)) : grown;
+    out[k] = Geo.union([out[k], free || g]) || out[k];
+  };
+  pieces.forEach((piece) => {
+    const pb = Geo.buffer(piece, 0.6),
+      touch = [];
+    out.forEach((g, k) => g && Geo.area(Geo.inter(pb, g)) > 0.3 && touch.push(k));
+    if (!touch.length) return;
+    if (1 === touch.length) return void seal(touch[0], piece);
+    // flere tomter grenser mot biten: fordel etter nærmeste tomt (Voronoi av punkter langs kantene)
+    const pts = [],
+      zone = Geo.buffer(piece, 2);
+    touch.forEach((k) =>
+      P2(out[k]).forEach((poly) =>
+        poly.forEach((ring) => {
+          for (let i = 1; i < ring.length; i++) {
+            const a = ring[i - 1], b = ring[i], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5));
+            for (let j = 0; j < n; j++) {
+              const q = [a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n],
+                pt = turf.point(LL(q), { k });
+              zone && turf.booleanPointInPolygon(pt, zone) && pts.push(pt);
+            }
+          }
+        }),
+      ),
+    );
+    if (pts.length < 3) return void seal(touch[0], piece);
+    const bb = turf.bbox(Geo.buffer(piece, 30)),
+      vor = turf.voronoi(turf.featureCollection(pts), { bbox: bb }),
+      cells = {};
+    (vor.features || []).forEach((c, i) => {
+      if (!c) return;
+      const k = pts[i].properties.k;
+      (cells[k] = cells[k] || []).push(c);
+    });
+    let left = piece;
+    touch.forEach((k, idx) => {
+      if (!cells[k] || !left) return;
+      const own = idx === touch.length - 1 ? left : Geo.inter(Geo.union(cells[k]), left);
+      if (!own || Geo.area(own) < 0.5) return;
+      seal(k, own);
+      left = Geo.diff(left, own);
+    });
+    left && Geo.area(left) > 0.5 && seal(touch[0], left);
+  });
+  return out;
+}
+
 // ===== Lekeplass: sett av areal når antall boenheter utløser krav =====
 function lekUnits() {
   return (D.lots || []).reduce((s, l) => s + (l && !l.lek ? (l.prop ? l.prop.u || 1 : l.keepExist ? 1 : 0) : 0), 0);
@@ -4783,8 +4853,9 @@ function makeLots(reset) {
     D.lotLayout = layout;
     D.lotGenKey = key;
   }
-  const strips = partition();
+  let strips = partition();
   if (!strips.some(Boolean)) return void (D.lots = null);
+  strips = extendLots(strips);
   // Hovedteig: den som har eksisterende bygg, ellers den største
   const on = D.F.bygg.filter((e) => e.on);
   if (null == D.lotMain || D.lotMain >= strips.length || reset) {
@@ -4879,7 +4950,7 @@ function lotChecks() {
     }
     p.minTomt && c.push(l.area >= p.minTomt ? ["ok", `Størrelse ${minTxt(p.minTomt)}`] : ["bad", `Under minste tomt (${minTxt(p.minTomt)})`]);
     D.rule && D.rule.maxTomt && !l.main && c.push(l.area <= D.rule.maxTomt ? ["ok", `Maks ${fmt(D.rule.maxTomt)} m²`] : ["warn", `Over maks tomt ${fmt(D.rule.maxTomt)} m²`]);
-    !l.main && D.bygBase && c.push(l.fA >= l.area - 2 ? ["ok", "Hele tomten i byggeformål"] : ["warn", `${fmt(l.area - l.fA)} m² utenfor byggeformål`]);
+    !l.main && D.bygBase && c.push(l.fA >= l.area - 2 ? ["ok", "Hele tomten i byggeformål"] : ["warn", `${fmt(l.area - l.fA)} m² LNF/annet formål følger med tomten – bygges ikke, deling kan kreve samtykke etter jordloven`]);
     c.push(
       l.rdOk
         ? ["ok", l.rn && l.rn.mine ? "Grenser til felles vei" : "Grenser til vei"]
@@ -5706,6 +5777,7 @@ function tfWinHTML() {
         })()}</p>
       </div>
       <div class="tg"><h5>5 · Deling</h5>
+        ${D.lnfA > 20 && !D.dispOnly ? `<label class="ck"><input type="checkbox" id="tfLnf" ${tf.lnfFollow !== !1 ? "checked" : ""}> LNF/annet formål følger tomtene bak</label><p class="hint">Da er formålsgrensen ikke nabogrense, og 4 m-kravet gjelder bare mot de nye tomtegrensene.</p>` : ""}
         <div class="tfrow"><div class="seg" id="tfMeth"><button data-v="front">Langs vei</button><button data-v="strips">Striper</button><button data-v="grid">Rutenett</button></div><button class="btn sm" id="tEq">Like store</button><button class="btn sm" id="tRot">Snu 90°</button></div>
         <label class="rng">Vinkel <input type="range" id="tAng" min="0" max="179" step="1"></label>
       </div>
@@ -5834,6 +5906,7 @@ function wireTF() {
   on("tfPlus", "onclick", () => ((tf.n = Math.min(TF_MAXN, (tf.n || 1) + 1)), redo()));
   on("tfN", "onchange", (e) => ((tf.n = Math.max(1, Math.min(TF_MAXN, Math.round(num(e.target.value) || 1)))), (e.target.value = tf.n), tfRun()));
   on("tfPark", "onchange", (e) => ((tf.park = e.target.checked), ($("#tfGarL").hidden = !tf.park), D.lots ? (makeLots(!1), (D.tfSel = -1), tfRefresh()) : 0));
+  on("tfLnf", "onchange", (e) => ((tf.lnfFollow = e.target.checked), D.lots ? (makeLots(!1), (D.tfSel = -1), tfRefresh()) : 0));
   on("tfLek", "onchange", (e) => ((tf.lek = e.target.checked), (D.lekK = null), D.lots ? (makeLots(!1), (D.tfSel = -1), tfRefresh()) : 0));
   on("tfRoad", "onclick", () => (TFW.view && "plan" !== TFW.view && tfView("plan"), roadMode(!0)));
   // avstander: plasser boligene på nytt uten å endre delingen
