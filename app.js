@@ -2000,7 +2000,7 @@ async function fkbMask(layer, bb, res) {
   return { W, H, res, x0: bb[0], y1: bb[3], M };
 }
 // sammenhengende flater -> omriss (Moore-nabosporing) -> forenklet polygon
-function maskPolys(mk, minA) {
+function maskPolys(mk, minA, tol) {
   const { W, H, M, res } = mk,
     lab = new Int32Array(W * H),
     out = [],
@@ -2062,7 +2062,7 @@ function maskPolys(mk, minA) {
       const dd = Math.hypot(q[0] - loc[0][0], q[1] - loc[0][1]);
       dd > fd && ((fd = dd), (far = i));
     });
-    let r = [...rdp(loc.slice(0, far + 1), 0.32).slice(0, -1), ...rdp(loc.slice(far).concat([loc[0]]), 0.32)];
+    let r = [...rdp(loc.slice(0, far + 1), tol || 0.32).slice(0, -1), ...rdp(loc.slice(far).concat([loc[0]]), tol || 0.32)];
     if (r.length < 4) continue;
     // halv piksel ut igjen (sporingen går gjennom pikselsentrene)
     let g = turf.polygon([r.map(LL)]);
@@ -3824,6 +3824,31 @@ function wireMap(e) {
       t = { draw: [svgPt(ev)], x: ev.clientX, y: ev.clientY, hit: hit ? +hit.getAttribute("data-road") : null, moved: !1 };
       return;
     }
+    if (!D.roadMode && TFW.open && 0 === ev.button) {
+      const rv = tg && tg.closest("[data-rv]");
+      if (rv) {
+        ev.preventDefault();
+        const [ri, vi] = rv.getAttribute("data-rv").split(",").map(Number),
+          p0 = myRoads()[ri].pts[vi],
+          // alle veipunkter i samme kryss flyttes sammen
+          grp = [];
+        myRoads().forEach((r, a) => r.pts.forEach((q, b) => Math.hypot(q[0] - p0[0], q[1] - p0[1]) < 0.3 && grp.push([a, b])));
+        // punkt midt på en annen vei (T-kryss): det glir langs den veien
+        let host = null;
+        myRoads().forEach((r, a) => {
+          if (host || grp.some((g) => g[0] === a)) return;
+          for (let k = 1; k < r.pts.length; k++) {
+            const A = r.pts[k - 1], B = r.pts[k], dx = B[0] - A[0], dy = B[1] - A[1], l2 = dx * dx + dy * dy || 1,
+              u = ((p0[0] - A[0]) * dx + (p0[1] - A[1]) * dy) / l2;
+            if (u > 0 && u < 1 && Math.hypot(A[0] + u * dx - p0[0], A[1] + u * dy - p0[1]) < 0.5) return void (host = [A, B]);
+          }
+        });
+        D.roadU = D.roadU || [];
+        D.roadU.push(JSON.stringify(myRoads()));
+        t = { rv: [ri, vi], grp, host, moved: !1, tf: !0 };
+        return;
+      }
+    }
     const ed = D.roadMode ? null : editDown(ev);
     t = ed ? { ed, moved: !0 } : { x: ev.clientX, y: ev.clientY, vb: VB.slice(), moved: !1 };
     ed && ev.preventDefault();
@@ -3844,9 +3869,14 @@ function wireMap(e) {
     if (!t) return;
     if (t.ed) return void editMove(ev, t.ed);
     if (t.rv) {
-      const p = svgPt(ev),
-        rs = myRoads().map((r) => ({ ...r, pts: r.pts.map((q) => q.slice()) }));
-      rs[t.rv[0]].pts[t.rv[1]] = p;
+      let p = svgPt(ev);
+      const rs = myRoads().map((r) => ({ ...r, pts: r.pts.map((q) => q.slice()) }));
+      if (t.host) {
+        const [A, B] = t.host, dx = B[0] - A[0], dy = B[1] - A[1], l2 = dx * dx + dy * dy || 1,
+          u = Math.max(0.02, Math.min(0.98, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dy) / l2));
+        p = [A[0] + u * dx, A[1] + u * dy];
+      }
+      (t.grp || [t.rv]).forEach(([a, b]) => (rs[a].pts[b] = p.slice()));
       D.roads = rs;
       t.moved = !0;
       drawRoads();
@@ -3876,6 +3906,17 @@ function wireMap(e) {
     const st = t;
     t = null;
     if (!st) return;
+    if (st.rv && st.tf) {
+      if (!st.moved) return void (D.roadU && D.roadU.pop());
+      const ri = st.rv[0], r = myRoads()[ri];
+      0 === st.rv[1] && (r.pts[0] = roadSnap(r.pts[0], ri));
+      // redigerte veier er brukerens egne – de byttes ikke ut av nye forslag
+      D.roads = myRoads().map((q) => ({ ...q, auto: !1 }));
+      D.tfSel = -1;
+      makeLots(!0);
+      tfRefresh();
+      return;
+    }
     if (st.rv) {
       if (st.moved) {
         const ri = st.rv[0],
@@ -4252,7 +4293,7 @@ function cutRegion(c) {
   return rowRegions(pi)[c.grp] || P.g;
 }
 function partition() {
-  if ("front" === D.lotLayout) return (D.lotGeoms || []).slice();
+  if ("front" === D.lotLayout || "felt" === D.lotLayout) return (D.lotGeoms || []).slice();
   const cs = D.lotCuts || [],
     parts = lotParts(),
     pn = D.lotPartN || [D.lotN || 1],
@@ -4668,18 +4709,43 @@ function extendLots(strips) {
       ),
     );
     if (pts.length < 3) return void seal(touch[0], piece);
-    const bb = turf.bbox(Geo.buffer(piece, 30)),
-      vor = turf.voronoi(turf.featureCollection(pts), { bbox: bb }),
-      cells = {};
-    (vor.features || []).forEach((c, i) => {
-      if (!c) return;
-      const k = pts[i].properties.k;
-      (cells[k] = cells[k] || []).push(c);
-    });
+    // små sømmer, og feltplan: hele biten til tomten med lengst felles grense (Voronoi kan henge på smale biter)
+    if ("felt" === D.lotLayout || Geo.area(piece) < 40) {
+      const cnt = touch.map((k) => pts.filter((q) => q.properties.k === k).length);
+      return void seal(touch[cnt.indexOf(Math.max(...cnt))], piece);
+    }
+    // fordel biten etter nærmeste tomt på et rutenett (Voronoi-flater kunne henge polygon-klippingen)
+    const PP = P2(piece), xs = PP.flat(2).map((q) => q[0]), ys = PP.flat(2).map((q) => q[1]),
+      Ap = Geo.area(piece), res = Math.max(0.4, Math.min(2, Math.sqrt(Ap / 15000))),
+      x0 = Math.min(...xs) - res, y1 = Math.max(...ys) + res,
+      W = Math.ceil((Math.max(...xs) - x0) / res) + 2, H = Math.ceil((y1 - Math.min(...ys)) / res) + 2,
+      Mk = rasterFill(PP, x0, y1, res, W, H),
+      lp = pts.map((q) => ({ p: L(q.geometry.coordinates), k: q.properties.k })),
+      lab = new Int16Array(W * H).fill(-1);
+    for (let k = 0; k < W * H; k++) {
+      if (!Mk[k]) continue;
+      const x = x0 + ((k % W) + 0.5) * res, y = y1 - (Math.floor(k / W) + 0.5) * res;
+      let bd = 1 / 0, bk = -1;
+      lp.forEach((q) => { const dd = (q.p[0] - x) ** 2 + (q.p[1] - y) ** 2; dd < bd && ((bd = dd), (bk = q.k)); });
+      lab[k] = bk;
+    }
     let left = piece;
     touch.forEach((k, idx) => {
-      if (!cells[k] || !left) return;
-      const own = idx === touch.length - 1 ? left : Geo.inter(Geo.union(cells[k]), left);
+      if (!left) return;
+      let own = null;
+      if (idx === touch.length - 1) own = left;
+      else {
+        const mk = { W, H, res, x0: x0 + O[0], y1: y1 + O[1], M: new Uint8Array(W * H) };
+        let n = 0;
+        for (let q = 0; q < W * H; q++) lab[q] === k && ((mk.M[q] = 1), n++);
+        if (!n) return;
+        try {
+          const ps = maskPolys(mk, 0.3, 0.7 * res);
+          own = ps.length ? Geo.inter(1 === ps.length ? ps[0].g : Geo.union(ps.map((q) => q.g)), left) : null;
+        } catch (e) {
+          own = null;
+        }
+      }
       if (!own || Geo.area(own) < 0.5) return;
       seal(k, own);
       left = Geo.diff(left, own);
@@ -4916,7 +4982,8 @@ function sitePlan(l, tf, avoid) {
   };
   const tgt = acc ? inward(acc.E, 4) : null,
     ang = acc ? acc.ang : D.lotAng,
-    hAng = lotAxis(l.g),
+    // langs felles vei: huset parallelt med veien (som i et regulert felt), ellers etter tomtens form
+    hAng = acc && acc.road && acc.road.mine && "felt" === D.lotLayout ? acc.ang + Math.PI / 2 : lotAxis(l.g),
     base = D.bygBase && !D.dispOnly ? D.bygBase : D.plot;
   // garasje: inntil 1 m fra nabogrense (pbl § 29-4), utenfor byggegrenser og faresoner, 2 m fra felles vei
   let Gg = Geo.inter(Geo.buffer(l.g, -(p.garNabo ?? 1)), base);
@@ -5071,9 +5138,399 @@ function siteSVG(l, o) {
         b = long ? [a[0] + ey[0] * dd, a[1] + ey[1] * dd] : [a[0] + ex[0] * w, a[1] + ex[1] * w];
       d += `<path d="M${sv(a)}L${sv(b)}" stroke="#fff" stroke-width="${0.15 * o}" style="pointer-events:none"/>`;
     }
-    d += `<text x="${l.pad.c[0]}" y="${-l.pad.c[1]}" font-size="${1.3 * o}" text-anchor="middle" dominant-baseline="middle" font-weight="700" fill="#4a4844" style="pointer-events:none">P</text>`;
+    (D.lots || []).filter(Boolean).length <= 10 && (d += `<text x="${l.pad.c[0]}" y="${-l.pad.c[1]}" font-size="${1.3 * o}" text-anchor="middle" dominant-baseline="middle" font-weight="700" fill="#4a4844" style="pointer-events:none">P</text>`);
   }
   return d;
+}
+
+// ===== Feltplan: veier og tomter henger sammen (som TestFit / Site Planner) =====
+// Tomtene legges langs veiene. Hver tomt får sin del av arealet nærmest én vei og én side av den,
+// sidegrensene står vinkelrett på veien, og tomtene blir like store innenfor hver side.
+const FELT_W = 5;
+// avstand fra punkt til polylinje: {d, s (stasjon), side (+1 venstre / -1 høyre), t (tangent)}
+function plNear(p, pts, cum) {
+  let best = null;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1e-9,
+      u = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)),
+      qx = a[0] + u * dx, qy = a[1] + u * dy,
+      d = Math.hypot(p[0] - qx, p[1] - qy);
+    if (!best || d < best.d - 1e-9) {
+      const l = Math.sqrt(l2), cr = dx * (p[1] - a[1]) - dy * (p[0] - a[0]);
+      best = { d, s: cum[i - 1] + u * l, side: cr >= 0 ? 1 : -1, t: [dx / l, dy / l], i };
+    }
+  }
+  return best;
+}
+const plCum = (pts) => pts.reduce((c, p, i) => (c.push(i ? c[i - 1] + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), c), []);
+function plAt(pts, cum, s) {
+  for (let i = 1; i < pts.length; i++)
+    if (s <= cum[i] || i === pts.length - 1) {
+      const l = cum[i] - cum[i - 1] || 1e-9, u = Math.max(0, Math.min(1, (s - cum[i - 1]) / l)), a = pts[i - 1], b = pts[i];
+      return { p: [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u], t: [(b[0] - a[0]) / l, (b[1] - a[1]) / l] };
+    }
+  return { p: pts[0], t: [1, 0] };
+}
+// fyll polygoner (lokale ringer) i et rutenett – partallsregelen, så hull blir hull
+function rasterFill(P, x0, y1, res, W, H) {
+  const M = new Uint8Array(W * H), edges = [];
+  P.forEach((poly) => poly.forEach((r) => { for (let i = 1; i < r.length; i++) edges.push([r[i - 1], r[i]]); }));
+  for (let j = 0; j < H; j++) {
+    const y = y1 - (j + 0.5) * res, xs = [];
+    edges.forEach(([a, b]) => {
+      if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]));
+    });
+    xs.sort((p, q) => p - q);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const i0 = Math.max(0, Math.ceil((xs[k] - x0) / res - 0.5)), i1 = Math.min(W - 1, Math.floor((xs[k + 1] - x0) / res - 0.5));
+      for (let i = i0; i <= i1; i++) M[j * W + i] = 1;
+    }
+  }
+  return M;
+}
+// veiene tomtene kan vende mot: egne veier og kommunale/private veier langs tomten (ikke riks- og fylkesvei)
+function feltRoads() {
+  // egne veier: tomtene skal ha adkomst fra dem (snuhammere regnes med veien de avslutter)
+  const own = myRoads().filter((r) => roadLen(r) >= 16);
+  if (own.length) return own.map((r) => ({ pts: r.pts, w: r.w, mine: !0, spine: r.spine, cum: plCum(r.pts) }));
+  const pub = new Set();
+  D.F.roads.forEach((r) => /^[ERF]/.test(r.cat || "") && pub.add(r));
+  return frontRoads()
+    .filter((r) => r.mine || !D.F.roads.some((q) => pub.has(q) && q.geom && polyDistPt(r.pts[0], lineParts(q.geom)[0].map(L)) < 3))
+    .map((r) => ({ ...r, cum: plCum(r.pts) }));
+}
+// del området i tomter langs veiene. N = antall tomter
+function feltLots(N) {
+  const R = netRegion();
+  if (!R || !N) return null;
+  const roads = feltRoads();
+  if (!roads.length) return null;
+  const P = P2(R), A = Geo.area(R), mL = minLotA(),
+    xs = P.flat(2).map((p) => p[0]), ys = P.flat(2).map((p) => p[1]),
+    res = Math.max(0.4, Math.min(1.2, Math.sqrt(A / 90000))),
+    x0 = Math.min(...xs) - res, y1 = Math.max(...ys) + res,
+    W = Math.ceil((Math.max(...xs) - x0) / res) + 2, H = Math.ceil((y1 - Math.min(...ys)) / res) + 2,
+    M = rasterFill(P, x0, y1, res, W, H),
+    G = new Int16Array(W * H).fill(-1), G2 = new Int16Array(W * H).fill(-1), S = new Float32Array(W * H), S2 = new Float32Array(W * H);
+  // nærmeste vei og side for hver rute (og nest nærmeste, for å kunne flytte små rester)
+  for (let j = 0; j < H; j++)
+    for (let i = 0; i < W; i++) {
+      const k = j * W + i;
+      if (!M[k]) continue;
+      const p = [x0 + (i + 0.5) * res, y1 - (j + 0.5) * res];
+      let b1 = 1 / 0, b2 = 1 / 0;
+      roads.forEach((r, ri) => {
+        const q = plNear(p, r.pts, r.cum), dd = q.d - r.w / 2 + (r.spine ? 16 : 0), g = 2 * ri + (q.side > 0 ? 1 : 0);
+        if (dd < b1) ((b2 = b1), (G2[k] = G[k]), (S2[k] = S[k]), (b1 = dd), (G[k] = g), (S[k] = q.s));
+        else if (dd < b2 && g !== G[k]) ((b2 = dd), (G2[k] = g), (S2[k] = q.s));
+      });
+    }
+  const cell = res * res, gA = () => {
+    const a = {};
+    for (let k = 0; k < G.length; k++) G[k] >= 0 && (a[G[k]] = (a[G[k]] || 0) + cell);
+    return a;
+  };
+  // for små sider (hjørner, veiender) går til nabosiden
+  for (let it = 0; it < 3; it++) {
+    const a = gA(), small = new Set(Object.keys(a).filter((g) => a[g] < 0.55 * mL).map(Number));
+    if (!small.size || small.size === Object.keys(a).length) break;
+    for (let k = 0; k < G.length; k++) small.has(G[k]) && G2[k] >= 0 && !small.has(G2[k]) && ((G[k] = G2[k]), (S[k] = S2[k]));
+  }
+  // fordel tomtene på sidene etter areal (største rest)
+  // like store tomter på tvers av sidene: neste tomt går dit arealet per tomt er størst (d'Hondt)
+  const a = gA(), keys = Object.keys(a).map(Number).sort((p, q) => a[q] - a[p]), n = keys.map(() => 0);
+  for (let k = 0; k < N; k++) {
+    let bi = 0, bv = -1;
+    keys.forEach((g, i) => a[g] / (n[i] + 1) > bv && ((bv = a[g] / (n[i] + 1)), (bi = i)));
+    n[bi]++;
+  }
+  // sider uten tomt: arealet går til nabosiden
+  const zero = new Set(keys.filter((g, i) => !n[i]));
+  if (zero.size && zero.size < keys.length) for (let k = 0; k < G.length; k++) zero.has(G[k]) && G2[k] >= 0 && !zero.has(G2[k]) && ((G[k] = G2[k]), (S[k] = S2[k]));
+  const lots = [];
+  keys.forEach((g, gi) => {
+    const ng = n[gi];
+    if (!ng) return;
+    const ri = g >> 1, r = roads[ri], idx = [];
+    for (let k = 0; k < G.length; k++) G[k] === g && idx.push(k);
+    if (!idx.length) return;
+    // gruppens flate
+    const mk = { W, H, res, x0: x0 + O[0], y1: y1 + O[1], M: new Uint8Array(W * H) };
+    idx.forEach((k) => (mk.M[k] = 1));
+    let poly = null;
+    try {
+      const ps = maskPolys(mk, 4, 0.7 * res);
+      poly = ps.length ? (1 === ps.length ? ps[0].g : Geo.union(ps.map((q) => q.g))) : null;
+      poly && (poly = Geo.inter(poly, R));
+    } catch (e) {}
+    if (!poly) return;
+    if (1 === ng) return void lots.push(poly);
+    // like store tomter: snitt der kumulativt areal når k/n
+    const ss = idx.map((k) => S[k]).sort((p, q) => p - q), cuts = [];
+    for (let k = 1; k < ng; k++) cuts.push(ss[Math.min(ss.length - 1, Math.round((k * ss.length) / ng))]);
+    const parts = [];
+    let rest = poly, ok = !0;
+    cuts.forEach((s) => {
+      const at = plAt(r.pts, r.cum, s), c = at.p[0] * at.t[0] + at.p[1] * at.t[1],
+        before = rest && Geo.inter(rest, halfPlane(c, at.t));
+      parts.push(before);
+      rest = rest && Geo.diff(rest, halfPlane(c, at.t));
+    });
+    parts.push(rest);
+    // kontroll mot rutenettet: ved skarpe svinger blir rette snitt feil – da brukes rutene direkte
+    const want1 = (cell * idx.length) / ng;
+    parts.some((q) => !q || Math.abs(Geo.area(q) - want1) > 0.3 * want1) && (ok = !1);
+    if (ok) return void lots.push(...parts);
+    for (let k = 0; k < ng; k++) {
+      const lo = k ? cuts[k - 1] : -1 / 0, hi = k < ng - 1 ? cuts[k] : 1 / 0, m2 = { ...mk, M: new Uint8Array(W * H) };
+      idx.forEach((q) => S[q] >= lo && S[q] < hi && (m2.M[q] = 1));
+      try {
+        const ps = maskPolys(m2, 4, 0.7 * res);
+        let g2 = ps.length ? (1 === ps.length ? ps[0].g : Geo.union(ps.map((q) => q.g))) : null;
+        g2 && (g2 = Geo.inter(g2, poly));
+        g2 && lots.push(g2);
+      } catch (e) {}
+    }
+  });
+  // ingen overlapp mellom naboflater (rutekantene er bufret en halv rute)
+  const out = [];
+  let used = null;
+  lots.forEach((g) => {
+    let h = used ? Geo.diff(g, used) : g;
+    if (!h || Geo.area(h) < 25) return;
+    out.push(h);
+    used = used ? Geo.union([used, h]) : h;
+  });
+  return out.length ? exactLots(out, N) : null;
+}
+// ---- automatiske veier: stikkvei/stamvei fra eksisterende vei, med sideveier på store felt
+function chordAt(P, p, dir) {
+  // skjæringer mellom linjen p + t·dir og området: sorterte t-verdier
+  const ts = [];
+  P.forEach((poly) => poly.forEach((r) => {
+    for (let i = 1; i < r.length; i++) {
+      const a = r[i - 1], b = r[i], ex = b[0] - a[0], ey = b[1] - a[1], den = dir[0] * ey - dir[1] * ex;
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / den, u = ((a[0] - p[0]) * dir[1] - (a[1] - p[1]) * dir[0]) / den;
+      u >= 0 && u < 1 && ts.push(t);
+    }
+  }));
+  ts.sort((x, y) => x - y);
+  const iv = [];
+  for (let k = 0; k + 1 < ts.length; k += 2) iv.push([ts[k], ts[k + 1]]);
+  return iv;
+}
+function feltAccess(P) {
+  // punkter på områdets kant nærmest kommunal/privat vei (innen 70 m)
+  const lines = D.F.roads.filter((r) => r.geom && r.dist <= 70 && !/^[ERF]/.test(r.cat || "")).flatMap((r) => lineParts(r.geom).map((pp) => ({ pts: pp.map(L), r })));
+  if (!lines.length) return [];
+  const cand = [];
+  P.forEach((poly) => {
+    const r = poly[0];
+    for (let i = 1; i < r.length; i++) {
+      const a = r[i - 1], b = r[i], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5));
+      for (let j = 0; j < n; j++) {
+        const p = [a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n];
+        let best = null;
+        lines.forEach((ln) => {
+          const q = plNear(p, ln.pts, plCum(ln.pts));
+          if (!best || q.d < best.d) {
+            const at = plAt(ln.pts, plCum(ln.pts), q.s);
+            best = { d: q.d, R: at.p, road: ln.r };
+          }
+        });
+        best && cand.push({ A: p, ...best });
+      }
+    }
+  });
+  if (!cand.length) return [];
+  cand.sort((x, y) => x.d - y.d);
+  // strekningen som ligger nær veien: nærmeste punkt, midten og kvartpunktene
+  const near = cand.filter((c) => c.d <= cand[0].d + 14),
+    ax0 = near[0].A,
+    far = near.reduce((b, c) => (Math.hypot(c.A[0] - ax0[0], c.A[1] - ax0[1]) > Math.hypot(b.A[0] - ax0[0], b.A[1] - ax0[1]) ? c : b), near[0]),
+    dv = [far.A[0] - ax0[0], far.A[1] - ax0[1]],
+    dl = Math.hypot(...dv) || 1,
+    pr = (c) => ((c.A[0] - ax0[0]) * dv[0] + (c.A[1] - ax0[1]) * dv[1]) / dl,
+    srt = near.slice().sort((x, y) => pr(x) - pr(y)),
+    pick = (f) => srt[Math.min(srt.length - 1, Math.round(f * (srt.length - 1)))],
+    out = [];
+  [pick(0.5), cand[0], pick(0.25), pick(0.75)].forEach((c) => out.length < 3 && out.every((o) => Math.hypot(o.A[0] - c.A[0], o.A[1] - c.A[1]) > 25) && out.push(c));
+  // inn i området: fra veipunktet mot kanten, ellers kantens innoverretning
+  out.forEach((c) => {
+    let v = [c.A[0] - c.R[0], c.A[1] - c.R[1]], l = Math.hypot(...v);
+    if (l < 1) {
+      const ce = L(turf.centroid(lotRegion()).geometry.coordinates);
+      v = [ce[0] - c.A[0], ce[1] - c.A[1]];
+      l = Math.hypot(...v);
+    }
+    c.nIn = [v[0] / l, v[1] / l];
+  });
+  return out;
+}
+function feltNet(P, acc, phi, d0, w, mid) {
+  const inside = (q) => inPolys(q, P),
+    u = [Math.cos(phi), Math.sin(phi)],
+    v0 = [-u[1], u[0]],
+    // stamveien går innover langs v, sideveiene på tvers langs u
+    v = v0[0] * acc.nIn[0] + v0[1] * acc.nIn[1] >= 0 ? v0 : [-v0[0], -v0[1]],
+    A1 = [acc.A[0] + acc.nIn[0] * 1.2, acc.A[1] + acc.nIn[1] * 1.2],
+    e = Math.min(0.55 * d0, 16),
+    roads = [],
+    along = (p, dir) => chordAt(P, p, dir).find((q) => q[0] <= 0.3 && q[1] >= -0.3) || null,
+    add = (pts) => {
+      const q = pts.filter((p, i) => !i || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 0.5);
+      q.length > 1 && roads.push({ pts: q, w, auto: !0 });
+    },
+    at = (t) => [A1[0] + v[0] * t, A1[1] + v[1] * t],
+    arms = (J) => {
+      const iv = along(J, u);
+      iv && [[iv[1] - e, u], [-iv[0] - e, [-u[0], -u[1]]]].forEach(([len, dir]) => len > 0.8 * d0 && add([J, [J[0] + dir[0] * len, J[1] + dir[1] * len]]));
+    };
+  if (v[0] * acc.nIn[0] + v[1] * acc.nIn[1] < 0.5) return null;
+  const iv = along(A1, v);
+  if (!iv || iv[1] < d0) return null;
+  let label = "";
+  const band = 2 * d0 + w, tPm = Math.min(iv[1] / 2, d0), Pm = at(tPm), cw = along(Pm, u), crossW = cw ? cw[1] - cw[0] : 0;
+  // feltets største dybde (mange linjer på tvers), og dybden langs stamveien
+  let depth = iv[1];
+  cw && [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9].forEach((f) => {
+    const o = cw[0] + f * (cw[1] - cw[0]), q = [Pm[0] + u[0] * o, Pm[1] + u[1] * o], a = along(q, v);
+    a && (depth = Math.max(depth, tPm + a[1]));
+  });
+  if (crossW <= band + 0.6 * d0) {
+    // smalt felt: én vei midt i feltet, tomter på begge sider
+    const M = [Pm[0] + u[0] * ((cw[0] + cw[1]) / 2), Pm[1] + u[1] * ((cw[0] + cw[1]) / 2)], iv2 = along(M, v);
+    if (!iv2 || iv2[1] - e < 0.8 * d0) return null;
+    add([acc.R, acc.A, M, [M[0] + v[0] * (iv2[1] - e), M[1] + v[1] * (iv2[1] - e)]]);
+    label = "Stikkvei midt i feltet";
+  } else if (depth <= band + 0.6 * d0) {
+    // grunt og bredt: kort stikk inn, vei på tvers midt i dybden
+    const J = at(depth / 2);
+    add([acc.R, acc.A, J]);
+    roads[0].spine = !0;
+    arms(J);
+    if (roads.length < 2) return null;
+    label = "Vei inn og på tvers";
+  } else {
+    // stort felt: stamvei innover og sideveier på tvers med to tomterekker mellom hver
+    const m = Math.max(1, Math.round(depth / band));
+    // stamveien midt i feltet (eller rett inn fra tilkomsten)
+    const off = mid && cw ? (cw[0] + cw[1]) / 2 : 0, sh = (p) => [p[0] + u[0] * off, p[1] + u[1] * off],
+      sp = along(sh(Pm), v), spD = sp ? tPm + sp[1] : iv[1],
+      st = [];
+    for (let k = 0; k < m; k++) {
+      const t = ((k + 0.5) * depth) / m;
+      t <= spD - 0.35 * d0 && st.push(t);
+    }
+    if (!st.length) return null;
+    add(mid ? [acc.R, acc.A, sh(Pm), sh(at(st[st.length - 1]))] : [acc.R, acc.A, at(st[st.length - 1])]);
+    roads[0].spine = !0;
+    st.forEach((t) => arms(sh(at(t))));
+    label = st.length > 1 ? `Stamvei med ${st.length} tverrveier` : "Vei inn og på tvers";
+  }
+  // snuplass (hammer) på blindveier over 40 m
+  const ends = roads.slice(), cnt = (p) => roads.filter((r) => r.pts.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.6)).length;
+  ends.forEach((r) => {
+    const E = r.pts[r.pts.length - 1], pr = r.pts[r.pts.length - 2];
+    if (cnt(E) > 1 || roadLen(r) < 40) return;
+    const t = [E[0] - pr[0], E[1] - pr[1]], l = Math.hypot(...t), n = [-t[1] / l, t[0] / l],
+      a = [E[0] + n[0] * 7, E[1] + n[1] * 7], b = [E[0] - n[0] * 7, E[1] - n[1] * 7];
+    inside(a) && inside(b) && add([a, b]);
+  });
+  // stamveien må ligge inne i området
+  if (!roads.every((r) => r.pts.slice(r === roads[0] ? 2 : 0).every(inside))) return null;
+  return { roads, label };
+}
+// utvid veinettet inn i deler av feltet som ligger for langt fra vei (L-form, vinger, utstikkere)
+function feltGrow(P, roads, d0, w) {
+  const xs = P.flat(2).map((p) => p[0]), ys = P.flat(2).map((p) => p[1]),
+    res = Math.max(1, Math.sqrt(((Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys))) / 25000)),
+    x0 = Math.min(...xs), y1 = Math.max(...ys),
+    W = Math.ceil((Math.max(...xs) - x0) / res) + 1, H = Math.ceil((y1 - Math.min(...ys)) / res) + 1,
+    M = rasterFill(P, x0, y1, res, W, H),
+    e = Math.min(0.55 * d0, 16);
+  for (let it = 0; it < 3; it++) {
+    const rr = roads.filter((r) => roadLen(r) >= 16).map((r) => ({ ...r, cum: plCum(r.pts) })),
+      far = new Uint8Array(W * H);
+    let nFar = 0;
+    for (let k = 0; k < W * H; k++) {
+      if (!M[k]) continue;
+      const p = [x0 + ((k % W) + 0.5) * res, y1 - (Math.floor(k / W) + 0.5) * res];
+      const dmin = Math.min(...rr.map((r) => plNear(p, r.pts, r.cum).d - r.w / 2));
+      dmin > 1.35 * d0 && ((far[k] = 1), nFar++);
+    }
+    if (nFar * res * res < 0.6 * d0 * d0) break;
+    // største sammenhengende del som ligger for langt unna
+    const lab = new Int32Array(W * H);
+    let best = null;
+    for (let s0 = 0; s0 < W * H; s0++) {
+      if (!far[s0] || lab[s0]) continue;
+      const st = [s0], cells = [];
+      lab[s0] = 1;
+      while (st.length) {
+        const q = st.pop(), x = q % W, y = (q - x) / W;
+        cells.push(q);
+        [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => {
+          const nx = x + dx, ny = y + dy, nk = ny * W + nx;
+          nx >= 0 && ny >= 0 && nx < W && ny < H && far[nk] && !lab[nk] && ((lab[nk] = 1), st.push(nk));
+        });
+      }
+      (!best || cells.length > best.length) && (best = cells);
+    }
+    if (!best || best.length * res * res < 0.6 * d0 * d0) break;
+    const C = best.reduce((a, q) => [a[0] + x0 + ((q % W) + 0.5) * res, a[1] + y1 - (Math.floor(q / W) + 0.5) * res], [0, 0]).map((v) => v / best.length);
+    // nærmeste punkt på veinettet, og vei derfra gjennom delens midte til kanten
+    let S = null, sd = 1 / 0;
+    rr.forEach((r) => {
+      const q = plNear(C, r.pts, r.cum);
+      q.d < sd && ((sd = q.d), (S = plAt(r.pts, r.cum, q.s).p));
+    });
+    if (!S) break;
+    const dir = [C[0] - S[0], C[1] - S[1]], dl = Math.hypot(...dir);
+    if (dl < 5) break;
+    const u = [dir[0] / dl, dir[1] / dl], iv = chordAt(P, [S[0] + u[0] * 0.5, S[1] + u[1] * 0.5], u).find((q) => q[0] <= 0.3 && q[1] >= -0.3);
+    if (!iv || iv[1] - e < d0) break;
+    const E = [S[0] + u[0] * (iv[1] - e + 0.5), S[1] + u[1] * (iv[1] - e + 0.5)];
+    roads.push({ pts: [S, E], w, auto: !0 });
+    // snuhammer på enden
+    const n = [-u[1], u[0]], a = [E[0] + n[0] * 7, E[1] + n[1] * 7], b = [E[0] - n[0] * 7, E[1] - n[1] * 7];
+    iv[1] > 40 && inPolys(a, P) && inPolys(b, P) && roads.push({ pts: [a, b], w, auto: !0 });
+  }
+  return roads;
+}
+function feltNets(n) {
+  const R = lotRegion();
+  if (!R) return [];
+  const P = P2(R), A = Geo.area(R), mL = minLotA(),
+    tgt = Math.max(mL * 1.02, (0.84 * A) / Math.max(1, n)),
+    d0 = Math.max(22, Math.min(44, 1.1 * Math.sqrt(tgt))),
+    w = D.roadW && D.roadW >= 4 ? D.roadW : FELT_W,
+    accs = feltAccess(P);
+  if (!accs.length) return [];
+  const ax = lotAxis(R), out = [], seen = new Set(),
+    compass = (c) => {
+      const ce = L(turf.centroid(R).geometry.coordinates), a = (Math.atan2(c.A[1] - ce[1], c.A[0] - ce[0]) * 180) / Math.PI;
+      return a > 45 && a <= 135 ? "nord" : a > -45 && a <= 45 ? "øst" : a > -135 && a <= -45 ? "sør" : "vest";
+    };
+  accs.forEach((acc, ai) => {
+    const ein = Math.atan2(acc.nIn[1], acc.nIn[0]);
+    [ax, ax + Math.PI / 2, ein + Math.PI / 2].forEach((phi) => [!0, !1].forEach((mid) => {
+      const net = feltNet(P, acc, phi, d0, w, mid);
+      if (!net) return;
+      const n0 = net.roads.length;
+      feltGrow(P, net.roads, d0, w);
+      net.roads.length > n0 && (net.label += ` + ${net.roads.filter((r, i) => i >= n0 && roadLen(r) > 16).length} grein`);
+      const key = net.roads.map((r) => r.pts.map((p) => Math.round(p[0] / 3) + "," + Math.round(p[1] / 3)).join(";")).join("|");
+      if (seen.has(key)) return;
+      seen.add(key);
+      const len = net.roads.reduce((s, r) => s + roadLen(r), 0);
+      out.push({ roads: net.roads, len, ai, label: net.label + ", fra " + compass(acc) });
+    }));
+  });
+  // korteste vei per tomt først, men behold variasjon i tilkomst
+  out.sort((a, b) => a.len - b.len);
+  return out.slice(0, 6);
 }
 
 function makeLots(reset) {
@@ -5087,11 +5544,21 @@ function makeLots(reset) {
   const u = [Math.cos(D.lotAng), Math.sin(D.lotAng)],
     rg = lotRange(R, u),
     grid = "grid" === tf.method && N >= 4,
-    layout = "front" === tf.method ? "front" : grid ? "grid" : "strips",
+    layout = "felt" === tf.method ? "felt" : "front" === tf.method ? "front" : grid ? "grid" : "strips",
     key = `${N}|${layout}|${roadKey()}|${minLotA()}`;
-  if (reset || ("front" === layout ? !D.lotGeoms : !D.lotCuts) || D.lotGenKey !== key) {
+  if ("felt" === layout && !myRoads().length) {
+    // ingen vei ennå: lag en automatisk (kan dras og endres etterpå)
+    const nets = feltNets(N);
+    nets.length && (D.roads = nets[0].roads.map((r) => ({ ...r, pts: r.pts.map((p) => p.slice()) })));
+  }
+  const key2 = `${N}|${layout}|${roadKey()}|${minLotA()}`;
+  if (reset || ("front" === layout || "felt" === layout ? !D.lotGeoms : !D.lotCuts) || D.lotGenKey !== key2) {
     D.lotGeoms = null;
-    if ("front" === layout) {
+    if ("felt" === layout) {
+      D.lotGeoms = feltLots(N);
+      D.lotCuts = [];
+      D.lotPartN = null;
+    } else if ("front" === layout) {
       const g = genFront(N);
       D.lotGeoms = g;
       D.lotCuts = [];
@@ -5102,7 +5569,7 @@ function makeLots(reset) {
       D.lotPartN = g.partN;
     }
     D.lotLayout = layout;
-    D.lotGenKey = key;
+    D.lotGenKey = key2;
   }
   let strips = partition();
   if (!strips.some(Boolean)) return void (D.lots = null);
@@ -5207,8 +5674,10 @@ function lotChecks() {
         ? ["ok", l.rn && l.rn.mine ? "Grenser til felles vei" : "Grenser til vei"]
         : l.keepExist
           ? ["ok", "Bruker eksisterende adkomst"]
-          : l.rd < 60
-            ? ["warn", `${fmt(l.rd)} m til vei – tegn felles vei fram til tomten`]
+          : D.tf && "plan" === D.tf.plan
+            ? ["bad", `Mangler adkomst (${fmt(l.rd)} m til vei) – i et regulert felt må hver tomt ligge mot vei`]
+            : l.rd < 60
+            ? ["warn", `${fmt(l.rd)} m til vei – tegn felles vei fram til tomten, eller sikre vegrett over nabotomten`]
             : ["bad", "Ingen vei i nærheten – tegn felles vei"],
     );
     c.push(l.bygA >= 60 ? ["ok", `Byggbart ${fmt(l.bygA)} m²`] : l.exist ? ["ok", "Har eksisterende bygg"] : ["bad", `Lite byggbart areal (${fmt(l.bygA)} m²)`]);
@@ -5312,7 +5781,9 @@ function lotsSVG(o) {
   let d = "";
   D.lots.forEach((l) => {
     if (!l) return;
-    d += `<path d="${i(l.g)}" fill="${l.col}" fill-opacity="${l.main ? 0.1 : l.lek ? 0.28 : 0.2}" stroke="${l.col}" stroke-width="${0.32 * o}" fill-rule="evenodd" data-i="L${l.k}"/>`;
+    // avviksvisning: tomter med avvik i rødt, de andre dempet
+    const dv = "dev" === D.lotView, isDev = dv && l.checks && l.checks.some((c) => "bad" === c[0] || "warn" === c[0]), hi = D.lotHi === l.k && D.lotView;
+    d += `<path d="${i(l.g)}" fill="${isDev ? "#b23a30" : l.col}" fill-opacity="${dv ? (isDev ? 0.22 : 0.05) : l.main ? 0.1 : l.lek ? 0.28 : 0.2}" stroke="${isDev ? "#b23a30" : dv ? "#9a9a92" : l.col}" stroke-width="${(isDev || hi ? 0.55 : 0.32) * o}" fill-rule="evenodd" data-i="L${l.k}"/>`;
     l.lek && (d += lekSVG(l, o));
   });
   d += lekAreasSVG(o);
@@ -5326,9 +5797,13 @@ function lotsSVG(o) {
     } catch (e) {
       return;
     }
-    l.prop && D.showHouse && (pt = [pt[0], Math.max(...l.prop.rc.map((q) => q[1])) + 3.2 * o]);
     const many = D.lots.filter(Boolean).length > 10;
-    d += `<text x="${pt[0]}" y="${-pt[1]}" font-size="${(many ? 1.5 : 1.9) * o}" text-anchor="middle" font-weight="700" fill="${l.col}" stroke="#fff" stroke-width="${0.5 * o}" paint-order="stroke" style="pointer-events:none">${l.lek ? "Lekeplass" : LOTNAME[l.k]}${l.main && !many ? " (hoved)" : ""}</text>${many ? "" : `<text x="${pt[0]}" y="${-pt[1] + 2.2 * o}" font-size="${1.5 * o}" text-anchor="middle" fill="#16181a" stroke="#fff" stroke-width="${0.45 * o}" paint-order="stroke" style="pointer-events:none">${fmt(l.area)} m²</text>`}`;
+    // mange tomter: bokstaven står i huset, ellers over huset med areal under
+    const inHouse = many && l.prop && D.showHouse;
+    inHouse ? (pt = l.prop.c) : l.prop && D.showHouse && (pt = [pt[0], Math.max(...l.prop.rc.map((q) => q[1])) + 3.2 * o]);
+    const lab = inHouse
+      ? `<text x="${pt[0]}" y="${-pt[1]}" font-size="${1.25 * o}" text-anchor="middle" dominant-baseline="central" font-weight="700" fill="#fff" style="pointer-events:none">${LOTNAME[l.k]}</text>`
+      : `<text x="${pt[0]}" y="${-pt[1]}" font-size="${(many ? 1.4 : 1.9) * o}" text-anchor="middle" font-weight="700" fill="${l.col}" stroke="#fff" stroke-width="${0.5 * o}" paint-order="stroke" style="pointer-events:none">${l.lek ? "Lekeplass" : LOTNAME[l.k]}${l.main && !many ? " (hoved)" : ""}</text>${many ? "" : `<text x="${pt[0]}" y="${-pt[1] + 2.2 * o}" font-size="${1.5 * o}" text-anchor="middle" fill="#16181a" stroke="#fff" stroke-width="${0.45 * o}" paint-order="stroke" style="pointer-events:none">${fmt(l.area)} m²</text>`}`;
     D.showHouse && (d += siteSVG(l, o));
     if (l.prop && D.showHouse) {
       const e = l.prop.rc;
@@ -5336,6 +5811,7 @@ function lotsSVG(o) {
       l.gar &&
         (d += `<path d="M${l.gar.rc.map((e) => e[0] + " " + -e[1]).join("L")}Z" fill="#b9b3a8" stroke="#5f5a52" stroke-width="${0.2 * o}" data-g="${l.k}" class="hus" style="cursor:move"><title>Garasje – dra for å flytte</title></path>`);
     }
+    d += lab;
   });
   d += cutHandlesSVG(hScale());
   return d;
@@ -5375,18 +5851,29 @@ function renderLotSec() {
   const el = $("#lotSec");
   if (!el) return;
   if (!D.lots) return void (el.innerHTML = "");
-  const L = D.lots.filter(Boolean);
-  el.innerHTML = `<h5 class="tfh">Tomtene</h5>${L.map((l) => {
-    const bad = l.checks.filter((c) => "bad" === c[0]).length,
-      warn = l.checks.filter((c) => "warn" === c[0]).length;
-    return `<details class="lotc" ${bad ? "open" : ""}><summary><i style="background:${l.col}"></i><b>${l.name}</b>${l.main ? '<em>hovedteig</em>' : l.lek ? "<em>lekeplass</em>" : ""}<span>${fmt(l.area)} m²</span><span class="chip ${bad ? "bad" : warn ? "warn" : "ok"}">${bad ? bad + " avvik" : warn ? warn + " sjekk" : "OK"}</span></summary>
+  const L = D.lots.filter(Boolean),
+    cnt = (l, t) => (l.checks || []).filter((c) => t === c[0]).length,
+    dev = L.filter((l) => cnt(l, "bad") || cnt(l, "warn")),
+    glob = (D.lotGlobal || []).filter((c) => "bad" === c[0] || "warn" === c[0]),
+    areas = L.filter((l) => !l.main && !l.lek).map((l) => l.area),
+    v = D.lotView || "",
+    nDev = dev.length + glob.length,
+    card = (l) => {
+      const bad = cnt(l, "bad"), warn = cnt(l, "warn");
+      return `<details class="lotc" data-lot="${l.k}" ${"dev" === v || D._lotOpen === l.k ? "open" : ""}><summary><i style="background:${l.col}"></i><b>${l.name}</b>${l.main ? "<em>hovedteig</em>" : l.lek ? "<em>lekeplass</em>" : ""}<span>${fmt(l.area)} m²</span><span class="chip ${bad ? "bad" : warn ? "warn" : "ok"}">${bad ? bad + " avvik" : warn ? warn + " sjekk" : "OK"}</span></summary>
       <div class="lotb"><div class="kv"><span>I byggeformål</span><b>${fmt(l.fA)} m²</b><span>Maks BYA</span><b>${fmt(l.maxBYA)} m²</b><span>Byggbart</span><b>${fmt(l.bygA)} m²</b>${l.prop ? `<span>Bolig</span><b>${fmt(l.prop.w, 1)} × ${fmt(l.prop.d, 1)} m · ${fmt(l.prop.area * (l.prop.etg || 1))} m² BRA</b>` : l.keepExist ? "<span>Bolig</span><b>Eksisterende</b>" : ""}${l.prop ? `<span>Til nærmeste bolig</span><b>${isFinite(houseGapTo(l)) ? fmt(houseGapTo(l), 1) + " m" : "–"}</b>` : ""}</div>
-      ${l.checks.map((c) => `<div class="ck2"><span class="dot ${c[0]}"></span>${esc(c[1])}</div>`).join("")}<div class="lotbtns">${l.main ? "" : `<button class="btn sm" data-main="${l.k}">Gjør til hovedteig</button>`}${l.lek ? `<button class="btn sm" data-lek="auto">Velg lekeplass automatisk</button>` : !l.main && D.tf && "plan" === D.tf.plan && D.tf.lek ? `<button class="btn sm" data-lek="${l.k}">Bruk som lekeplass</button>` : ""}</div></div></details>`;
-  }).join("")}<div class="glob">${D.lotGlobal.map((c) => `<div class="ck2"><span class="dot ${c[0]}"></span>${esc(c[1])}</div>`).join("")}</div>`;
+      ${(l.checks || []).filter((c) => "dev" !== v || "bad" === c[0] || "warn" === c[0]).map((c) => `<div class="ck2"><span class="dot ${c[0]}"></span>${esc(c[1])}</div>`).join("")}<div class="lotbtns">${l.main ? "" : `<button class="btn sm" data-main="${l.k}">Gjør til hovedteig</button>`}${l.lek ? '<button class="btn sm" data-lek="auto">Velg lekeplass automatisk</button>' : !l.main && D.tf && "plan" === D.tf.plan && D.tf.lek ? `<button class="btn sm" data-lek="${l.k}">Bruk som lekeplass</button>` : ""}</div></div></details>`;
+    },
+    globHTML = (list) => (list.length ? `<div class="glob">${list.map((c) => `<div class="ck2"><span class="dot ${c[0]}"></span>${esc(c[1])}</div>`).join("")}</div>` : "");
+  // kompakt: én linje med tall. Listen og avvikene vises bare når man ber om dem
+  el.innerHTML = `<div class="lotsum"><div><h5 class="tfh">Tomtene</h5><span>${L.length} tomter${areas.length ? ` · ${fmt(Math.min(...areas))}–${fmt(Math.max(...areas))} m²` : ""}</span></div>
+    <div class="seg" id="lotView"><button data-v="all" class="${"all" === v ? "on" : ""}">Liste</button><button data-v="dev" class="${"dev" === v ? "on" : ""}${nDev ? " hasdev" : ""}">${nDev ? `Avvik (${nDev})` : "Ingen avvik"}</button></div></div>
+    ${"dev" === v ? (nDev ? `<p class="hint">Tomter med avvik er markert rødt i kartet. Klikk en tomt i kartet for detaljer.</p>${dev.map(card).join("")}${globHTML(glob)}` : '<p class="hint">Alle tomtene følger reglene.</p>') : "all" === v ? L.map(card).join("") + globHTML(D.lotGlobal || []) : ""}`;
+  el.querySelectorAll("#lotView button").forEach((b) => (b.onclick = () => ((D.lotView = D.lotView === b.dataset.v ? "" : b.dataset.v), renderLotSec(), drawLots())));
+  el.querySelectorAll("details[data-lot]").forEach((d) => d.addEventListener("toggle", () => d.open && D.lotHi !== +d.dataset.lot && ((D._lotOpen = +d.dataset.lot), (D.lotHi = +d.dataset.lot), drawLots())));
   el.querySelectorAll("[data-main]").forEach((b) => (b.onclick = () => ((D.lotMain = +b.dataset.main), (D.tfSel = -1), makeLots(!1), tfRefresh())));
   el.querySelectorAll("[data-lek]").forEach((b) => (b.onclick = () => ((D.lekK = "auto" === b.dataset.lek ? null : +b.dataset.lek), (D.tfSel = -1), makeLots(!1), tfRefresh())));
 }
-let _lotT = 0;
 function lotsChanged(full) {
   drawLots();
   renderLotSide();
@@ -5739,6 +6226,12 @@ function tfLimit() {
     ny = D.params.nyeTomter;
   return D.tf && "plan" === D.tf.plan ? mx : null != ny ? Math.max(1, Math.min(mx, ny + 1)) : mx;
 }
+// hvor kvadratisk en tomt er: 1 = kvadrat, 0,5 = ca. 1:5
+function lotCompact(g) {
+  let per = 0;
+  P2(g).forEach((poly) => poly.slice(0, 1).forEach((r) => { for (let i = 1; i < r.length; i++) per += Math.hypot(r[i][0] - r[i - 1][0], r[i][1] - r[i - 1][1]); }));
+  return per ? (16 * Geo.area(g)) / (per * per) : 0;
+}
 function tfStats() {
   const L = (D.lots || []).filter(Boolean),
     houses = L.filter((l) => l.prop),
@@ -5767,13 +6260,15 @@ function tfStats() {
     noAcc,
     minA: Math.min(...areas),
     maxA: Math.max(...areas),
-    score: 100 * unitsNew + 60 * kept.length + 0.25 * bra - 400 * bad - 6 * warn + 30 * (maxB ? bya / maxB : 0) - (Math.max(...areas) - Math.min(...areas)) / 300 - Math.max(0, maxPct - 8) - 60 * noAcc,
+    road: myRoads().reduce((s, r) => s + roadLen(r), 0),
+    shape: L.reduce((s, l) => s + Math.max(0, 0.68 - lotCompact(l.g)), 0),
+    score: -0.5 * myRoads().reduce((s, r) => s + roadLen(r), 0) - 160 * L.reduce((s, l) => s + Math.max(0, 0.68 - lotCompact(l.g)), 0) + 100 * unitsNew + 60 * kept.length + 0.25 * bra - 400 * bad - 6 * warn + 30 * (maxB ? bya / maxB : 0) - (Math.max(...areas) - Math.min(...areas)) / 300 - Math.max(0, maxPct - 8) - 60 * noAcc,
   };
 }
-const TFKEYS = ["lotN", "lotAng", "lotCuts", "lotLayout", "lotMain", "lots", "lotU", "lotRg", "lotGrid", "lotGlobal", "lotPartN", "lotGenKey", "lotGeoms"];
+const TFKEYS = ["roads", "lotN", "lotAng", "lotCuts", "lotLayout", "lotMain", "lots", "lotU", "lotRg", "lotGrid", "lotGlobal", "lotPartN", "lotGenKey", "lotGeoms"];
 function tfSnap(extra) {
   const o = { method: D.tf.method, ...extra };
-  TFKEYS.forEach((k) => (o[k] = "lotCuts" === k && D[k] ? D[k].map((c) => ({ ...c, p: c.p.slice() })) : Array.isArray(D[k]) ? D[k].slice() : D[k]));
+  TFKEYS.forEach((k) => (o[k] = "lotCuts" === k && D[k] ? D[k].map((c) => ({ ...c, p: c.p.slice() })) : "roads" === k ? myRoads().map((r) => ({ ...r, pts: r.pts.map((p) => p.slice()) })) : Array.isArray(D[k]) ? D[k].slice() : D[k]));
   o.stats = tfStats();
   // signatur: like forslag vises bare én gang (geometrien teller, ikke bare tallene)
   o.sig = `${o.lotN}|${Math.round(o.stats.units)}|${(D.lots || [])
@@ -5787,7 +6282,7 @@ function tfSnap(extra) {
   return o;
 }
 function tfApply(a) {
-  TFKEYS.forEach((k) => (D[k] = "lotCuts" === k && a[k] ? a[k].map((c) => ({ ...c, p: c.p.slice() })) : Array.isArray(a[k]) ? a[k].slice() : a[k]));
+  TFKEYS.forEach((k) => (D[k] = "lotCuts" === k && a[k] ? a[k].map((c) => ({ ...c, p: c.p.slice() })) : "roads" === k ? (a.roads || []).map((r) => ({ ...r, pts: r.pts.map((p) => p.slice()) })) : Array.isArray(a[k]) ? a[k].slice() : a[k]));
   D.tf.method = a.method;
   D.tf.n = a.lotN;
   D.hEdit = {};
@@ -5795,8 +6290,13 @@ function tfApply(a) {
 }
 // kjør en liste med kandidater, litt om gangen så vinduet ikke fryser
 let _tfJob = 0;
+// veiene et forslag bruker: egne tegnede veier, eller forslagets automatiske veier
+function tfRoadsFor(c, manual) {
+  D.roads = (c.roads && "keep" !== c.roads ? c.roads : manual).map((r) => ({ ...r, pts: r.pts.map((p) => p.slice()) }));
+}
 async function tfSearch(cands, title, merge) {
-  const job = ++_tfJob,
+  const manualR = myRoads().filter((r) => !r.auto),
+    job = ++_tfJob,
     tf = tfDefaults(),
     keepN = D.lotN,
     out = merge ? (D.tfAlts || []).slice() : [];
@@ -5816,6 +6316,7 @@ async function tfSearch(cands, title, merge) {
       D.lotMain = null;
       D.lotCuts = null;
       D.hEdit = {};
+      tfRoadsFor(c, manualR);
       makeLots(!0);
       if (!D.lots) continue;
       const s = tfSnap({ label: c.label });
@@ -5839,6 +6340,7 @@ async function tfSearch(cands, title, merge) {
         D.lotMain = null;
         D.lotCuts = null;
         D.hEdit = {};
+        tfRoadsFor(c, manualR);
         makeLots(!0);
         if (!D.lots) continue;
         const s = tfSnap({ label: c.label });
@@ -5847,13 +6349,14 @@ async function tfSearch(cands, title, merge) {
     }
   }
   pr && (pr.innerHTML = "");
-  out.sort((a, b) => b.stats.score - a.stats.score);
+  // forslag uten avvik først – «beste utnyttelse» skal være innenfor reglene
+  out.sort((a, b) => (a.stats.bad > 0) - (b.stats.bad > 0) || b.stats.score - a.stats.score);
   // vis helst varianter med boliger, men alltid minst 4 når det finnes
   const withH = out.some((o) => o.stats.houses > 0) ? out.filter((o) => o.stats.houses > 0 || 1 === o.lotN) : out,
     useful = withH.length >= 4 ? withH : [...withH, ...out.filter((o) => !withH.includes(o))];
   D.tfAlts = useful.slice(0, 8);
   D.tfSel = D.tfAlts.length ? 0 : -1;
-  D.tfAlts.length ? tfApply(D.tfAlts[0]) : ((D.lotN = keepN), makeLots(!0));
+  D.tfAlts.length ? tfApply(D.tfAlts[0]) : ((D.lotN = keepN), (D.roads = manualR), makeLots(!0));
   tfRefresh();
 }
 function tfCands(n, extra) {
@@ -5866,9 +6369,15 @@ function tfCands(n, extra) {
   const angs = extra ? [-36, -24, -12, 0, 12, 24, 36, 78, 90, 102].map((d) => ax + (d * Math.PI) / 180) : [ax, ax + Math.PI / 2, ax + Math.PI / 4];
   const big = n > 8 && !extra,
     roads = myRoads().length > 0;
-  // langs vei: tomtene vender mot veien (egne veier og vei langs tomten)
-  const fr = frontRoads().length > 0;
-  fr && c.push({ n, method: "front", ang: ax, label: `${n} tomter langs veien` });
+  // feltplan: tomtene legges langs veier – egne veier, eller automatiske forslag til vei
+  const manual = myRoads().filter((r) => !r.auto),
+    feltOK = n >= 3 || (D.tf && "plan" === D.tf.plan);
+  if (manual.length) c.push({ n, method: "felt", ang: ax, roads: "keep", label: `${n} tomter langs veien` });
+  else if (feltOK)
+    feltNets(n)
+      .slice(0, extra ? 6 : 4)
+      .forEach((net) => c.push({ n, method: "felt", ang: ax, roads: net.roads, label: `${n} tomter · ${net.label}` }));
+  !c.length && frontRoads().length && c.push({ n, method: "front", ang: ax, label: `${n} tomter langs veien` });
   (big ? angs.slice(0, 2) : angs).forEach((a, i) => {
     const sn = Math.abs(Math.sin(a - ax)),
       way = sn > 0.9 ? "på langs" : sn < 0.3 ? "på tvers" : "på skrå";
@@ -5972,7 +6481,9 @@ function tfAdvice() {
   L.some((l) => l.checks.some((c) => "bad" === c[0] && /minste tomt/.test(c[1]))) && pts.push(`En tomt er under minste tomtestørrelse (${minTxt(D.params.minTomt)}). Dra delelinjen eller trykk «Like store».`);
   road && pts.push(`Adkomst fra ${esc(road.name || roadRef(road))} (${esc((VEGKAT[road.cat] || "vei").toLowerCase())}).`);
   (D.warn || []).some((e) => /310/.test(e.code)) && pts.push("Hensynssone for skred: dokumentasjon av sikkerhet kreves for hver ny tomt.");
-  return `<div class="tfadv"><div class="ico">💡</div><div>${pts.map((p) => `<p>${p}</p>`).join("")}</div></div>`;
+  // kort: overskriften alltid, resten bak en lenke
+  const more = pts.slice(1);
+  return `<div class="tfadv"><div class="ico">💡</div><div><p>${pts[0]}</p>${more.length ? `<details class="advmore"><summary>${more.length} råd</summary>${more.map((p) => `<p>${p}</p>`).join("")}</details>` : ""}</div></div>`;
 }
 // ---- rapporten: kort sammendrag + knapp
 function renderTFTeaser() {
@@ -5994,7 +6505,7 @@ function tfWinHTML() {
   const tf = tfDefaults(),
     hasB = D.F.bygg.some((b) => b.on),
     n = D.p;
-  return `<div class="tfw-h"><div class="tfw-ti"><b>Testfit</b><span>${esc(n.adresse || n.kommunenavn + " " + n.gnr + "/" + n.bnr)}</span></div><div class="tfw-st" id="tfwStats"></div>
+  return `<div class="tfw-h"><div class="tfw-ti"><b>Testfit</b><span>${esc(n.adresse || (n.kommunenavn ? n.kommunenavn + " " : "Gnr. ") + n.gnr + "/" + n.bnr)}</span></div><div class="tfw-st" id="tfwStats"></div>
     <div class="seg" id="tfView"><button data-v="plan" class="on">Plan</button><button data-v="3d">3D</button></div><button class="btn" id="tfClose">Lukk ✕</button></div>
   <div class="tfw-b">
     <aside class="tfw-l">
@@ -6029,7 +6540,7 @@ function tfWinHTML() {
       </div>
       <div class="tg"><h5>5 · Deling</h5>
         ${D.lnfA > 20 && !D.dispOnly ? `<label class="ck"><input type="checkbox" id="tfLnf" ${tf.lnfFollow !== !1 ? "checked" : ""}> LNF/annet formål følger tomtene bak</label><p class="hint">Da er formålsgrensen ikke nabogrense, og 4 m-kravet gjelder bare mot de nye tomtegrensene.</p>` : ""}
-        <div class="tfrow"><div class="seg" id="tfMeth"><button data-v="front">Langs vei</button><button data-v="strips">Striper</button><button data-v="grid">Rutenett</button></div><button class="btn sm" id="tEq">Like store</button><button class="btn sm" id="tRot">Snu 90°</button></div>
+        <div class="tfrow"><div class="seg" id="tfMeth"><button data-v="felt">Langs vei</button><button data-v="strips">Striper</button><button data-v="grid">Rutenett</button></div><button class="btn sm" id="tEq">Like store</button><button class="btn sm" id="tRot">Snu 90°</button></div>
         <label class="rng">Vinkel <input type="range" id="tAng" min="0" max="179" step="1"></label>
       </div>
       <div class="tg btns"><button class="btn dark" id="tfGo">Lag forslag</button><button class="btn" id="tfMore">+ Flere varianter</button><button class="btn" id="tfOff2">Nullstill</button></div>
@@ -6132,12 +6643,16 @@ function renderTFOut() {
     alts = D.tfAlts || [];
   ws &&
     (ws.innerHTML = `<span><b>${st.lots}</b> tomter</span><span><b>${st.units}</b> boenheter</span><span><b>${fmt(st.bra)}</b> m² BRA</span><span><b>${fmt(100 * st.util)} %</b> av BYA</span><span class="chip ${st.bad ? "bad" : st.warn ? "warn" : "ok"}">${st.bad ? st.bad + " avvik" : st.warn ? st.warn + " å sjekke" : "OK"}</span>`);
+  const showAll = D.altAll || D.tfSel >= 4;
   el.innerHTML = `<h5 class="tfh">Forslag ${alts.length ? `(${alts.length})` : ""}</h5><div class="tfalts">${alts
+    .map((a, i) => [a, i])
+    .filter((x) => showAll || x[1] < 4)
     .map(
-      (a, i) =>
+      ([a, i]) =>
         `<div class="tfalt ${i === D.tfSel ? "on" : ""}" data-alt="${i}">${0 === i ? '<span class="best">Best</span>' : ""}<div class="th">${tfThumb(a)}</div><div class="tt"><b>${i + 1}.</b> ${esc(a.label)}</div><div class="ts">${a.stats.units} boenh. · ${fmt(a.stats.bra)} m² BRA · ${fmt(100 * a.stats.util)} %</div><div>${a.stats.bad ? `<span class="chip bad">${a.stats.bad} avvik</span>` : a.stats.warn ? `<span class="chip warn">${a.stats.warn} å sjekke</span>` : '<span class="chip ok">OK</span>'}</div></div>`,
     )
-    .join("")}${D.tfSel < 0 ? `<div class="tfalt on"><div class="th">${tfThumb({ lots: D.lots })}</div><div class="tt"><b>Egendefinert</b></div><div class="ts">justert i kartet</div></div>` : ""}</div>`;
+    .join("")}${D.tfSel < 0 ? `<div class="tfalt on"><div class="th">${tfThumb({ lots: D.lots })}</div><div class="tt"><b>Egendefinert</b></div><div class="ts">justert i kartet</div></div>` : ""}</div>${alts.length > 4 && !(D.tfSel >= 4) ? `<button class="btn sm wide" id="altAll">${D.altAll ? "Vis færre" : `Vis alle ${alts.length} forslag`}</button>` : ""}`;
+  $("#altAll") && ($("#altAll").onclick = () => ((D.altAll = !D.altAll), renderTFOut()));
   el.querySelectorAll("[data-alt]").forEach(
     (c) =>
       (c.onclick = () => {
@@ -6361,7 +6876,20 @@ function roadChecks() {
     len = rs.reduce((s, r) => s + roadLen(r), 0),
     sl = Math.max(...rs.map(roadSlope));
   out.push(["info", `Felles vei: ca. ${fmt(len)} m lang, ${fmt(A)} m² av tomten – skilles ut som egen veigrunn eller sikres med tinglyst vegrett`]);
-  rs.some((r) => !roadLinked(r)) && out.push(["warn", "En tegnet vei er ikke koblet til eksisterende vei – trekk den helt ut til veien"]);
+  // veinettet: hver vei må henge sammen (via andre egne veier) med en eksisterende vei
+  const ok = rs.map((r) => {
+      const ends = [r.pts[0], r.pts[r.pts.length - 1]];
+      return ends.some((e) => D.F.roads.some((x) => {
+        try {
+          return x.geom && turf.nearestPointOnLine(x.geom, turf.point(LL(e)), { units: "meters" }).properties.dist <= 4;
+        } catch (err) {
+          return !1;
+        }
+      }));
+    });
+  for (let it = 0; it < rs.length; it++)
+    rs.forEach((r, i) => !ok[i] && rs.some((o, j) => ok[j] && Geo.minDist(roadLine(o), roadLine(r)) <= o.w / 2 + 1) && (ok[i] = !0));
+  ok.some((x) => !x) && out.push(["warn", "En tegnet vei er ikke koblet til eksisterende vei – trekk den helt ut til veien"]);
   sl > 12.5 ? out.push(["warn", `Veien er bratt (opptil ${fmt(sl)} %). Over 1:8 krever terrengtilpasning`]) : sl > 0 && out.push(["ok", `Stigning på veien maks ca. ${fmt(sl)} %`]);
   rs.some((r) => r.w < 4 && roadLen(r) > 40) && out.push(["warn", "Lang vei under 4 m bredde: legg inn møteplass eller bruk 5 m"]);
   rs.some((r) => roadLen(r) > 60 && r.w >= 4) && out.push(["info", "Blindvei over ca. 60 m bør ha snuplass for renovasjon og brannbil"]);
@@ -6429,6 +6957,12 @@ function roadsSVG() {
       d += `<path d="${ln}" fill="none" stroke="${D.roadSel === i ? "#0b63ce" : "transparent"}" stroke-opacity=".35" stroke-width="${Math.max(r.w, 2.6 * h)}" stroke-linecap="round" stroke-linejoin="round" data-road="${i}" style="cursor:pointer"/>`;
       D.roadSel === i &&
         r.pts.forEach((p, j) => (d += `<circle data-rv="${i},${j}" cx="${p[0]}" cy="${-p[1]}" r="${1.15 * h}" fill="#fff" stroke="#0b63ce" stroke-width="${0.3 * h}" style="cursor:move"/>`));
+    } else if (TFW.open && D.lots) {
+      // i Testfit: dra veipunktene direkte – tomtene legges på nytt
+      r.pts.forEach((p, j) => {
+        const dup = rs.some((q, k) => k < i && q.pts.some((x) => Math.hypot(x[0] - p[0], x[1] - p[1]) < 0.3));
+        dup || (d += `<circle data-rv="${i},${j}" class="rvh" cx="${p[0]}" cy="${-p[1]}" r="${0.95 * h}" fill="#fff" stroke="#2f7a4f" stroke-width="${0.28 * h}"><title>Dra for å flytte veien – tomtene følger etter</title></circle>`);
+      });
     }
   });
   return d;
@@ -6763,7 +7297,7 @@ function mapHint() {
   const on = D.lots || (D.showHouse && D.prop);
   h.style.display = on ? "" : "none";
   on &&
-    ((h.innerHTML = `${D.lots && D.lotCuts && D.lotCuts.length ? '<span><i class="k1"></i>Dra for å flytte delelinje</span><span><i class="k2">↻</i>Dra endene for å rotere</span>' : ""}<span><i class="k3"></i>Klikk et hus – dra for å flytte og strekke</span><button id="edUndo" ${_edU.length ? "" : "disabled"}>↶ Angre</button>`),
+    ((h.innerHTML = `${D.lots && D.lotCuts && D.lotCuts.length ? '<span><i class="k1"></i>Dra for å flytte delelinje</span><span><i class="k2">↻</i>Dra endene for å rotere</span>' : ""}${myRoads().length && D.lots ? '<span><i class="k2"></i>Dra punktene på veien</span>' : ""}<span><i class="k3"></i>Klikk et hus – dra for å flytte og strekke</span><button id="edUndo" ${_edU.length ? "" : "disabled"}>↶ Angre</button>`),
     ($("#edUndo").onclick = edUndo));
 }
 function editDown(ev) {
@@ -6948,7 +7482,7 @@ function paneHTML(r, o, date) {
       .trim(),
     cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   return `<header class="ph">
-    <h1>${esc(n.adresse || n.kommunenavn + " " + n.gnr + "/" + n.bnr)}</h1>
+    <h1>${esc(n.adresse || (n.kommunenavn ? n.kommunenavn + " " : "Gnr. ") + n.gnr + "/" + n.bnr)}</h1>
     <p class="pm">${esc(n.kommunenavn || "")} kommune, gnr. ${n.gnr}/${n.bnr}${n.fnr ? "/" + n.fnr : ""} <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0" target="_blank" rel="noopener">Se eiendom</a> <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}" target="_blank" rel="noopener">Norgeskart</a></p>
     <div class="pa noprint"><button class="ib" id="bLink">Kopier lenke</button><button class="ib" id="bPrint">Skriv ut</button><button class="ib" data-xp>Last ned 3D-modell</button><button class="ib" id="bNew">Ny tomt</button></div>
   </header>
@@ -7095,7 +7629,7 @@ function recentGet() {
 function recentAdd() {
   try {
     const n = D.p,
-      it = { knr: n.knr, gnr: n.gnr, bnr: n.bnr, fnr: n.fnr || 0, t: n.adresse || `${n.kommunenavn} ${n.gnr}/${n.bnr}`, s: `${n.kommunenavn || ""}, ${fmt(D.bygA)} m² byggbart`, ts: Date.now() },
+      it = { knr: n.knr, gnr: n.gnr, bnr: n.bnr, fnr: n.fnr || 0, t: n.adresse || `${n.kommunenavn ? n.kommunenavn + " " : "Gnr. "}${n.gnr}/${n.bnr}`, s: `${n.kommunenavn ? n.kommunenavn + ", " : ""}${fmt(D.bygA)} m² byggbart`, ts: Date.now() },
       l = recentGet().filter((e) => !(e.knr == it.knr && e.gnr == it.gnr && e.bnr == it.bnr && (e.fnr || 0) == it.fnr));
     l.unshift(it);
     localStorage.setItem("ms_recent", JSON.stringify(l.slice(0, 6)));
