@@ -1283,6 +1283,15 @@ async function run(e) {
     l.push(
       (async () => {
         try {
+          D._fkb = await loadFKB();
+        } catch (e) {
+          D._fkb = null;
+        }
+      })(),
+    ),
+    l.push(
+      (async () => {
+        try {
           (await loadOSM(n),
             st("bygg", "ok", D.F.bygg.length + " bygg i nærheten"));
         } catch (e) {
@@ -1315,7 +1324,11 @@ async function run(e) {
     t === JOB)
   ) {
     try {
-      D.T &&
+      D._fkb && D._fkb.length
+        ? (useFKB(D._fkb),
+          D.T && D.Tdom && D.F.bygg.forEach((e) => (e.h = bHeight(e))),
+          st("bygg", "ok", `${D.F.bygg.length} bygg fra FKB (kommunens kartgrunnlag)`))
+        : D.T &&
         D.Tdom &&
         (D.F.bygg.length
           ? (alignBuildings(),
@@ -1944,6 +1957,300 @@ function detectBuildings() {
     });
   }
 }
+// ===== FKB (Kartverket, åpen WMS): eksakte bygningsomriss og basiskart =====
+// FKB-vektordata er ikke åpne, men WMS-en er det. Vi henter bygningslaget som bilde i høy
+// oppløsning og gjør det om til omriss (vektorisering). Gir samme bygningsgrunnlag som kommunens kart.
+const FKB_WMS = "https://wms.geonorge.no/skwms1/wms.fkb";
+function fkbURL(layers, bb, w, h, crs) {
+  return (
+    FKB_WMS +
+    "?" +
+    new URLSearchParams({ service: "WMS", version: "1.3.0", request: "GetMap", layers, styles: "", crs: crs || "EPSG:25833", bbox: bb.join(","), width: w, height: h, format: "image/png", transparent: "true" })
+  );
+}
+async function urlBitmap(url, timeout) {
+  const bin = await NET.get(url, { type: "bin", timeout: timeout || 40 });
+  return createImageBitmap(new Blob([bin], { type: "image/png" }));
+}
+// rastermaske av et FKB-lag (absolutte UTM33-koordinater), flislagt i biter på inntil 1200 px
+async function fkbMask(layer, bb, res) {
+  const W = Math.round((bb[2] - bb[0]) / res),
+    H = Math.round((bb[3] - bb[1]) / res),
+    M = new Uint8Array(W * H),
+    T = 1200,
+    jobs = [];
+  for (let ty = 0; ty < H; ty += T)
+    for (let tx = 0; tx < W; tx += T) {
+      const w = Math.min(T, W - tx),
+        h = Math.min(T, H - ty),
+        sub = [bb[0] + tx * res, bb[3] - (ty + h) * res, bb[0] + (tx + w) * res, bb[3] - ty * res];
+      jobs.push(
+        urlBitmap(fkbURL(layer, sub, w, h)).then((img) => {
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const x = c.getContext("2d");
+          x.drawImage(img, 0, 0);
+          const d = x.getImageData(0, 0, w, h).data;
+          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) d[4 * (j * w + i) + 3] > 100 && (M[(ty + j) * W + tx + i] = 1);
+        }),
+      );
+    }
+  await Promise.all(jobs);
+  return { W, H, res, x0: bb[0], y1: bb[3], M };
+}
+// sammenhengende flater -> omriss (Moore-nabosporing) -> forenklet polygon
+function maskPolys(mk, minA) {
+  const { W, H, M, res } = mk,
+    lab = new Int32Array(W * H),
+    out = [],
+    dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  let id = 0;
+  for (let s = 0; s < W * H; s++) {
+    if (!M[s] || lab[s]) continue;
+    id++;
+    const st = [s];
+    lab[s] = id;
+    let n = 0;
+    while (st.length) {
+      const p = st.pop(),
+        x = p % W,
+        y = (p - x) / W;
+      n++;
+      x > 0 && M[p - 1] && !lab[p - 1] && ((lab[p - 1] = id), st.push(p - 1));
+      x < W - 1 && M[p + 1] && !lab[p + 1] && ((lab[p + 1] = id), st.push(p + 1));
+      y > 0 && M[p - W] && !lab[p - W] && ((lab[p - W] = id), st.push(p - W));
+      y < H - 1 && M[p + W] && !lab[p + W] && ((lab[p + W] = id), st.push(p + W));
+    }
+    if (n * res * res < minA) continue;
+    // sporing av ytterkant, startpunkt er øverste venstre piksel (naboen til venstre er tom)
+    const inC = (x, y) => x >= 0 && y >= 0 && x < W && y < H && lab[y * W + x] === id,
+      sx = s % W,
+      sy = (s - sx) / W,
+      pts = [[sx, sy]];
+    let cx = sx,
+      cy = sy,
+      b = 4,
+      guard = 0;
+    for (;;) {
+      let found = -1;
+      for (let k = 0; k < 8; k++) {
+        const d = (b + 1 + k) % 8;
+        if (inC(cx + dirs[d][0], cy + dirs[d][1])) {
+          found = d;
+          break;
+        }
+      }
+      if (found < 0) break;
+      const nx = cx + dirs[found][0],
+        ny = cy + dirs[found][1],
+        bx = cx + dirs[(found + 7) % 8][0] - nx,
+        by = cy + dirs[(found + 7) % 8][1] - ny;
+      b = dirs.findIndex((q) => q[0] === bx && q[1] === by);
+      b < 0 && (b = (found + 4) % 8);
+      if (nx === sx && ny === sy) break;
+      pts.push([nx, ny]);
+      cx = nx;
+      cy = ny;
+      if (++guard > 8 * n + 16) break;
+    }
+    if (pts.length < 4) continue;
+    const loc = pts.map((q) => [mk.x0 + (q[0] + 0.5) * res - O[0], mk.y1 - (q[1] + 0.5) * res - O[1]]);
+    // lukket ring: del i to ved punktet lengst unna start før forenkling
+    let far = 0, fd = -1;
+    loc.forEach((q, i) => {
+      const dd = Math.hypot(q[0] - loc[0][0], q[1] - loc[0][1]);
+      dd > fd && ((fd = dd), (far = i));
+    });
+    let r = [...rdp(loc.slice(0, far + 1), 0.32).slice(0, -1), ...rdp(loc.slice(far).concat([loc[0]]), 0.32)];
+    if (r.length < 4) continue;
+    // halv piksel ut igjen (sporingen går gjennom pikselsentrene)
+    let g = turf.polygon([r.map(LL)]);
+    try {
+      g = Geo.buffer(g, res / 2) || g;
+    } catch (e) {}
+    out.push({ g, area: Geo.area(g) });
+  }
+  return out;
+}
+async function loadFKB() {
+  const R = D.RT || D.R,
+    bb = [O[0] - R, O[1] - R, O[0] + R, O[1] + R],
+    mk = await fkbMask("bygning", bb, 0.25),
+    polys = maskPolys(mk, 6);
+  if (!polys.length) throw new Error("ingen FKB-bygg");
+  D.fkbMask = mk;
+  return polys;
+}
+// erstatt bygningene med FKB-omrissene (typer hentes fra OSM der de overlapper)
+function useFKB(polys) {
+  const old = D.F.bygg,
+    out = polys.map((p) => {
+      const bb = bboxL(p.g),
+        o = old.find((b) => bbNear(b._bb || (b._bb = bboxL(b.g)), bb, 0) && Geo.area(Geo.inter(b.g, p.g)) > 0.3 * Math.min(p.area, b.area));
+      return { g: p.g, area: p.area, type: o ? o.type : p.area < 40 ? "garage" : "house", lev: o && o.lev, src: "fkb", on: Geo.area(Geo.inter(p.g, D.plot)) > Math.max(4, 0.3 * p.area) };
+    });
+  old.forEach((b) => delete b._bb);
+  D.F.bygg = out;
+  D.F.byggSrc = "fkb";
+}
+
+// ===== Bygningsvolum med tak fra laserdata (brukes i 3D og nedlasting) =====
+// Vegger fra terrenget til takfoten, tak triangulert fra overflatemodellen (DOM) inne i omrisset.
+function bldMesh(b, zG, zS) {
+  let ring = P2(b.g)[0][0].slice(0, -1);
+  if (ring.length < 3) return null;
+  let A2 = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length];
+    A2 += p[0] * q[1] - q[0] * p[1];
+  }
+  A2 < 0 && (ring = ring.reverse());
+  const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length,
+    cy = ring.reduce((s, p) => s + p[1], 0) / ring.length,
+    gr = ring.map((p) => zG(p[0], p[1])),
+    gmin = Math.min(...gr),
+    hDef = b.h || (b.lev ? 3 * b.lev : 6);
+  let eave, inner = [], top;
+  if (zS) {
+    // laserdata er støyete (piper, greiner, kanter): median av 3×3 punkter på 0,5 m
+    const zR = zS;
+    zS = (x, y) => {
+      const a = [];
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) a.push(zR(x + 0.5 * i, y + 0.5 * j));
+      a.sort((p, q) => p - q);
+      return a[4];
+    };
+    // takfot: overflaten litt innenfor hjørnene
+    eave = ring.map((p) => {
+      const v = [cx - p[0], cy - p[1]], n = Math.hypot(...v) || 1, k = Math.min(0.8, 0.3 * n);
+      return zS(p[0] + (v[0] / n) * k, p[1] + (v[1] / n) * k);
+    });
+    const P = [ring.concat([ring[0]])],
+      xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]),
+      x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys),
+      step = Math.max(1.2, Math.sqrt((x1 - x0) * (y1 - y0)) / 14);
+    for (let x = x0 + step / 2; x < x1; x += step)
+      for (let y = y0 + step / 2; y < y1; y += step) {
+        if (!pip([x, y], P[0])) continue;
+        // ikke helt inntil veggen
+        let dmin = 1 / 0;
+        for (let i = 0; i < ring.length; i++) dmin = Math.min(dmin, segDist([x, y], ring[i], ring[(i + 1) % ring.length]));
+        dmin > 0.6 && inner.push([x, y, zS(x, y)]);
+      }
+    const hs = inner.map((q) => q[2]).concat(eave).sort((a, c) => a - c),
+      p95 = hs[Math.floor(0.95 * (hs.length - 1))];
+    const ih = inner.map((q) => q[2]).sort((a, c) => a - c),
+      med = ih.length ? ih[ih.length >> 1] : hs[hs.length >> 1];
+    // trær over takfoten skal ikke løfte taket: maks 4,5 m over medianen
+    top = Math.min(p95 + 0.2, med + 4.5, gmin + 40);
+    const lo = gmin + 2.2;
+    // høyde over bakken for hvert innerpunkt (bakken heller ofte under huset)
+    const nd = inner.map((q) => q[2] - zG(q[0], q[1])).sort((a, c) => a - c),
+      ndm = nd.length ? nd[nd.length >> 1] : med - gmin,
+      ip90 = ih.length ? ih[Math.floor(0.9 * (ih.length - 1))] : top;
+    // deler av omrisset uten tak i laserdata (terrasse, tilbygg etter skanning): fyll med takets median
+    const hiZ = inner.filter((q) => q[2] - zG(q[0], q[1]) >= 2.2).map((q) => q[2]).sort((a, c) => a - c),
+      fill = hiZ.length >= 0.3 * inner.length && hiZ.length >= 3 ? hiZ[hiZ.length >> 1] : null;
+    if (fill !== null) {
+      inner.forEach((q) => q[2] - zG(q[0], q[1]) < 2.2 && (q[2] = fill));
+      eave = eave.map((z, i) => (z - gr[i] < 2.2 ? fill - 0.4 : z));
+    }
+    // laser viser bakke inne i omrisset → bygget er revet/nytt etter skanningen: standardvolum
+    if (!(top > lo + 0.3) || (ndm < 2.2 && fill === null)) {
+      // ingen laser-tak (riving/nytt bygg): flatt tak i standard høyde
+      eave = ring.map(() => gmin + hDef);
+      inner = [];
+      top = gmin + hDef;
+    } else {
+      // takfoten kan ikke ligge over taket (greiner over takkanten)
+      eave = eave.map((z) => Math.max(lo, Math.min(top, ip90 + 0.2, z)));
+      inner.forEach((q) => (q[2] = Math.max(lo, Math.min(top, q[2]))));
+    }
+  } else {
+    top = gmin + hDef;
+    eave = ring.map(() => top);
+  }
+  const V = [], F = [];
+  // vegger
+  const n = ring.length;
+  ring.forEach((p, i) => V.push([p[0], p[1], gr[i] - 0.3]));
+  ring.forEach((p, i) => V.push([p[0], p[1], eave[i]]));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    F.push([i, j, n + j], [i, n + j, n + i]);
+  }
+  const wallF = F.length;
+  // tak
+  if (inner.length >= 3) {
+    const pts = turf.featureCollection([...ring.map((p, i) => turf.point(p, { z: eave[i], k: n + i })), ...inner.map((q) => turf.point([q[0], q[1]], { z: q[2], k: -1 }))]);
+    const base = V.length;
+    inner.forEach((q, i) => ((pts.features[n + i].properties.k = base + i), V.push(q)));
+    let tin;
+    try {
+      tin = turf.tin(pts, "k");
+    } catch (e) {
+      tin = null;
+    }
+    const idx = (c) => {
+      for (const f of pts.features) if (f.geometry.coordinates[0] === c[0] && f.geometry.coordinates[1] === c[1]) return f.properties.k;
+      return -1;
+    };
+    tin &&
+      tin.features.forEach((t) => {
+        const c = t.geometry.coordinates[0],
+          m = [(c[0][0] + c[1][0] + c[2][0]) / 3, (c[0][1] + c[1][1] + c[2][1]) / 3];
+        if (!pip(m, ring.concat([ring[0]]))) return;
+        const a = idx(c[0]), bq = idx(c[1]), d = idx(c[2]);
+        if (a < 0 || bq < 0 || d < 0) return;
+        // oppover-normal
+        const u = [V[bq][0] - V[a][0], V[bq][1] - V[a][1]], v = [V[d][0] - V[a][0], V[d][1] - V[a][1]];
+        u[0] * v[1] - u[1] * v[0] > 0 ? F.push([a, bq, d]) : F.push([a, d, bq]);
+      });
+  }
+  if (F.length === wallF) {
+    // enkelt tak: triangulert omriss i takfothøyde
+    const tri = THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p[0], p[1])), []);
+    tri.forEach((t) => F.push([n + t[0], n + t[1], n + t[2]]));
+  }
+  // bunn (lukket volum)
+  const triB = THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p[0], p[1])), []);
+  const roofEnd = F.length;
+  triB.forEach((t) => F.push([t[0], t[2], t[1]]));
+  return { V, F, wallF, roofEnd, top, gmin };
+}
+// trær fra laserdata: lokale toppunkter i overflatemodellen utenfor bygg
+function detectTrees(ext) {
+  const T = D.T;
+  if (!T || !D.Tdom) return [];
+  const W = T.W, H = T.H, res = T.res, S = D.Tdom, Z = T.z, out = [];
+  const inB = (x, y) => {
+    const mk = D.fkbMask;
+    if (!mk) return !1;
+    const i = Math.floor((x + O[0] - mk.x0) / mk.res), j = Math.floor((mk.y1 - (y + O[1])) / mk.res);
+    if (i < 0 || j < 0 || i >= mk.W || j >= mk.H) return !1;
+    for (let dj = -6; dj <= 6; dj += 3) for (let di = -6; di <= 6; di += 3) { const k = (j + dj) * mk.W + i + di; if (mk.M[k]) return !0; }
+    return !1;
+  };
+  const r = Math.max(2, Math.round(2.5 / res));
+  for (let y = r; y < H - r; y += 1)
+    for (let x = r; x < W - r; x += 1) {
+      const i = y * W + x, h = S[i] - Z[i];
+      if (h < 3 || h > 45) continue;
+      let top = !0;
+      for (let dy = -r; dy <= r && top; dy++) for (let dx = -r; dx <= r; dx++) if ((dx || dy) && S[i + dy * W + dx] > S[i]) { top = !1; break; }
+      if (!top) continue;
+      const px = T.x0 + (x + 0.5) * res, py = T.y1 - (y + 0.5) * res;
+      if (ext && (px < ext[0] || px > ext[2] || py < ext[1] || py > ext[3])) continue;
+      // bygningstak er flatere enn trekroner
+      const c = Math.abs(S[i - 1] + S[i + 1] - 2 * S[i]) + Math.abs(S[i - W] + S[i + W] - 2 * S[i]);
+      if (c < 0.25 * res) continue;
+      if (inB(px, py)) continue;
+      out.push({ x: px, y: py, z: Z[i], h, r: Math.max(1.4, Math.min(5.5, 0.22 * h)) });
+    }
+  return out;
+}
+
 // ===== Eksisterende bygg: juster kartdata (OpenStreetMap) mot laserdata =====
 // OSM-omrisset er ofte tegnet etter eldre flyfoto og kan ligge flere meter feil.
 // Laserdata (overflate minus terreng) viser hvor takene faktisk står.
@@ -2665,7 +2972,7 @@ function render(e) {
   ((a.innerHTML = `\n<div class="app" id="app">
   <div class="stage" id="stage">
     <div class="mapbox" id="mapBox"><svg id="map" aria-label="Situasjonskart"></svg>${toolsHTML()}<div class="infocard" id="infoCard" hidden><button class="x" id="infoX" aria-label="Lukk">×</button><div id="info"></div></div><div class="maphint noprint" id="mapHint" style="display:none"></div><div class="mapbtns noprint"><button id="zIn" title="Zoom inn">+</button><button id="zOut" title="Zoom ut">−</button><button id="zRes" title="Vis hele tomten">⤢</button></div><details class="legbox noprint"><summary>Tegnforklaring</summary><div id="legend"></div></details><div id="lotSide" hidden></div></div>
-    <div class="p3wrap" id="p3wrap" hidden><div class="panel" id="p3d"><div class="tools3 noprint"><div class="seg" id="t3bg"><button data-v="foto">Flyfoto</button><button data-v="kart">Kart</button><button data-v="plan">Plankart</button><button data-v="terreng">Terreng</button></div><label class="ck"><input type="checkbox" id="t3vol"> Tillatt byggehøyde</label><label class="ck"><input type="checkbox" id="t3house" ${D.showHouse ? "checked" : ""}> Husforslag</label><span class="sp"></span><div class="seg" id="t3cam"><button data-v="persp">Perspektiv</button><button data-v="top">Ovenfra</button><button data-v="s">Fra sør</button><button data-v="spin">Rotér</button></div><button class="btn sm" id="t3png" title="Last ned bilde">Bilde</button><button class="btn sm" id="t3fs" title="Fullskjerm">⤢</button></div><canvas id="three"></canvas>\n      <div class="sunbar noprint"><span>Sol og skygge</span><select id="sDate"><option value="80">21. mars</option><option value="172" selected>21. juni</option><option value="264">21. september</option><option value="355">21. desember</option></select>\n      <input type="range" id="sHour" min="5" max="22" step="0.25" value="15"><b id="sLbl"></b></div>\n      <div class="cap" id="cap3d">Laster 3D …</div></div></div>
+    <div class="p3wrap" id="p3wrap" hidden><div class="panel" id="p3d"><div class="tools3 noprint"><div class="seg" id="t3bg"><button data-v="foto">Flyfoto</button><button data-v="kart">Kart</button><button data-v="plan">Plankart</button><button data-v="terreng">Terreng</button></div><label class="ck"><input type="checkbox" id="t3vol"> Tillatt byggehøyde</label><label class="ck"><input type="checkbox" id="t3house" ${D.showHouse ? "checked" : ""}> Husforslag</label><span class="sp"></span><div class="seg" id="t3cam"><button data-v="persp">Perspektiv</button><button data-v="top">Ovenfra</button><button data-v="s">Fra sør</button><button data-v="spin">Rotér</button></div><button class="btn sm" id="t3png" title="Last ned bilde">Bilde</button><button class="btn sm dark" data-xp title="Last ned terreng, bygg og kart som 3D-modell">Last ned 3D</button><button class="btn sm" id="t3fs" title="Fullskjerm">⤢</button></div><canvas id="three"></canvas>\n      <div class="sunbar noprint"><span>Sol og skygge</span><select id="sDate"><option value="80">21. mars</option><option value="172" selected>21. juni</option><option value="264">21. september</option><option value="355">21. desember</option></select>\n      <input type="range" id="sHour" min="5" max="22" step="0.25" value="15"><b id="sLbl"></b></div>\n      <div class="cap" id="cap3d">Laster 3D …</div></div></div>
     <div class="viewsw noprint" id="viewSw"><button data-v="kart" class="on">Kart</button><button data-v="3d">3D</button></div>
   </div>
   <aside class="pane" id="pane">
@@ -3797,96 +4104,40 @@ function extPoly(mg) {
   return turf.polygon([[[a, c], [b, c], [b, d], [a, d], [a, c]].map(LL)]);
 }
 function add3DBuildings(s, m) {
-  const p = new THREE.MeshLambertMaterial({ color: 15328732 }),
-    g = new THREE.MeshLambertMaterial({ color: 9078656 }),
-    f = new THREE.MeshLambertMaterial({
-      color: 7301732,
-      side: THREE.DoubleSide,
-    });
-  D.F.bygg.forEach((e) => {
-      const t = rings(e.g)[0][0].map(L);
-      if (t.length < 4 || !t.every((p) => inExt(p, 3))) return;
-      if ("laser" === e.type && 5 === t.length) {
-        const n = t.slice(0, 4),
-          r = n.map((e) => m(e[0], e[1])),
-          a = Math.min(...r) - 0.3,
-          o = Math.max(...r),
-          i = Math.max(3, e.h || 6),
-          l = 0.62 * i,
-          d =
-            Math.hypot(n[1][0] - n[0][0], n[1][1] - n[0][1]) >=
-            Math.hypot(n[2][0] - n[1][0], n[2][1] - n[1][1])
-              ? n
-              : [n[1], n[2], n[3], n[0]],
-          c = a,
-          p = o + l - 0.3,
-          g = o + i - 0.3,
-          u = (e, t) => [e[0], t, -e[1]],
-          h = [(d[0][0] + d[3][0]) / 2, (d[0][1] + d[3][1]) / 2],
-          k = [(d[1][0] + d[2][0]) / 2, (d[1][1] + d[2][1]) / 2],
-          b = [],
-          y = (e, t, n, r) => b.push(...e, ...t, ...n, ...e, ...n, ...r);
-        for (let e = 0; e < 4; e++) {
-          const t = d[e],
-            n = d[(e + 1) % 4];
-          y(u(t, c), u(n, c), u(n, p), u(t, p));
-        }
-        b.push(
-          ...u(d[0], p),
-          ...u(d[3], p),
-          ...u(h, g),
-          ...u(d[1], p),
-          ...u(d[2], p),
-          ...u(k, g),
-        );
-        const v = new THREE.BufferGeometry();
-        (v.setAttribute("position", new THREE.Float32BufferAttribute(b, 3)),
-          v.computeVertexNormals());
-        const $ = new THREE.Mesh(
-          v,
-          new THREE.MeshLambertMaterial({
-            color: e.on ? 12170669 : 15328732,
-            side: THREE.DoubleSide,
-            transparent: !!e.on,
-            opacity: e.on ? 0.6 : 1,
-          }),
-        );
-        (($.castShadow = $.receiveShadow = !0),
-          s.add($),
-          (b.length = 0),
-          y(u(d[0], p), u(d[1], p), u(k, g), u(h, g)),
-          y(u(d[3], p), u(d[2], p), u(k, g), u(h, g)));
-        const D = new THREE.BufferGeometry();
-        (D.setAttribute("position", new THREE.Float32BufferAttribute(b, 3)),
-          D.computeVertexNormals());
-        const w = new THREE.Mesh(D, f);
-        return ((w.castShadow = !0), void s.add(w));
-      }
-      const n = t.map((e) => m(e[0], e[1])),
-        r = Math.min(...n) - 0.3,
-        a = (e.h || 6) + 0.5 * (Math.max(...n) - Math.min(...n)),
-        o = new THREE.Shape(
-          t.slice(0, -1).map((e) => new THREE.Vector2(e[0], e[1])),
-        ),
-        i = new THREE.ExtrudeGeometry(o, { depth: a, bevelEnabled: !1 });
-      (i.rotateX(-Math.PI / 2), i.translate(0, r, 0));
-      const l = new THREE.Mesh(i, [g, p]);
-      ((l.castShadow = l.receiveShadow = !0),
-        e.on &&
-          (l.material = [
-            new THREE.MeshLambertMaterial({
-              color: 9276036,
-              transparent: !0,
-              opacity: 0.55,
-            }),
-            new THREE.MeshLambertMaterial({
-              color: 12170669,
-              transparent: !0,
-              opacity: 0.55,
-            }),
-          ]),
-        s.add(l));
-    });
+  // samme volum som i nedlastingen: vegger fra terrenget, tak fra laserdata
+  const d = m(0, 0) - zAt(0, 0),
+    zS = D.Tdom ? (x, y) => zAt(x, y, D.Tdom) + d : null,
+    wallM = new THREE.MeshLambertMaterial({ color: 0xece7de, side: THREE.DoubleSide }),
+    roofM = new THREE.MeshLambertMaterial({ color: 0x8d877e, side: THREE.DoubleSide }),
+    onW = new THREE.MeshLambertMaterial({ color: 0xd9cdb8, side: THREE.DoubleSide }),
+    onR = new THREE.MeshLambertMaterial({ color: 0x9a8f7c, side: THREE.DoubleSide });
+  D._bm = [];
+  D.F.bygg.forEach((b) => {
+    const t = rings(b.g)[0][0].map(L);
+    if (t.length < 4 || !t.every((p) => inExt(p, 3))) return;
+    let me;
+    try {
+      me = bldMesh(b, m, zS);
+    } catch (e) {
+      me = null;
+    }
+    if (!me) return;
+    const pos = [];
+    me.V.forEach((v) => pos.push(v[0], v[2], -v[1]));
+    const mk = (F, mat) => {
+      if (!F.length) return;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(F.flat());
+      g.computeVertexNormals();
+      const o = new THREE.Mesh(g, mat);
+      o.castShadow = o.receiveShadow = !0;
+      s.add(o);
+    };
+    // vegger og tak hver for seg (gir skarpe kanter og egne farger)
+    mk(me.F.slice(0, me.wallF), b.on ? onW : wallM);
+    mk(me.F.slice(me.wallF, me.roofEnd), b.on ? onR : roofM);
+  });
 }
 
 // ===== Fradeling: forslag til 2–3 tomter med delelinjer som kan dras =====
@@ -6699,7 +6950,7 @@ function paneHTML(r, o, date) {
   return `<header class="ph">
     <h1>${esc(n.adresse || n.kommunenavn + " " + n.gnr + "/" + n.bnr)}</h1>
     <p class="pm">${esc(n.kommunenavn || "")} kommune, gnr. ${n.gnr}/${n.bnr}${n.fnr ? "/" + n.fnr : ""} <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0" target="_blank" rel="noopener">Se eiendom</a> <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}" target="_blank" rel="noopener">Norgeskart</a></p>
-    <div class="pa noprint"><button class="ib" id="bLink">Kopier lenke</button><button class="ib" id="bPrint">Skriv ut</button><button class="ib" id="bNew">Ny tomt</button></div>
+    <div class="pa noprint"><button class="ib" id="bLink">Kopier lenke</button><button class="ib" id="bPrint">Skriv ut</button><button class="ib" data-xp>Last ned 3D-modell</button><button class="ib" id="bNew">Ny tomt</button></div>
   </header>
   <div class="vd ${v.lvl}" id="vd"><span class="dot" aria-hidden="true"></span><div><b>${esc(v.title)}</b>${vShort ? `<p>${esc(vShort)}</p>` : ""}</div></div>
   <button class="hero" data-go="kart"><span class="hn">${fmt(D.bygA)}<small> m²</small></span><span class="hl">kan bebygges${D.lnfA > 20 && !D.dispOnly ? " i " + esc(lcName(D.main ? D.main.name : "byggeformålet")) : ""}</span><span class="hs">Grønt i kartet. Minst ${fm1(p.nabo)} m fra nabogrensen, utenfor byggegrenser og faresoner.</span></button>
@@ -6903,6 +7154,921 @@ function garage3D(e, m) {
   b.castShadow = b.receiveShadow = !0;
   return b;
 }
+// ===== Last ned 3D-modell – «det du ser» som e-Torg: terreng (høydedata.no), bygg med laser-tak, trær, kart og mulighetsstudien =====
+proj4.defs("EPSG:25832", "+proj=utm +zone=32 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+proj4.defs("EPSG:25835", "+proj=utm +zone=35 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+const XP_PRE = {
+  archicad: { t: "Archicad", s: "IFC med terreng og bygg + 2D-kart (DXF) + kartbilder", f: ["ifc", "dxf2", "img"] },
+  cad: { t: "AutoCAD / Revit", s: "2D-kart og 3D-modell som DXF i mm + kartbilder", f: ["dxf2", "dxf3", "img"] },
+  sketch: { t: "SketchUp / Blender / Rhino", s: "OBJ og GLB med flyfoto på terrenget + 2D-kart", f: ["obj", "glb", "dxf2", "img"] },
+  alt: { t: "Alt", s: "Alle formater, også punktsky (XYZ) av terrenget", f: ["ifc", "dxf2", "dxf3", "obj", "glb", "xyz", "img"] },
+};
+function xpZone() {
+  const lon = D.c[0];
+  return lon < 12 ? 32 : lon < 24 ? 33 : 35;
+}
+function xpOpt() {
+  return (D.xpO = D.xpO || { pad: 50, pre: "archicad", zone: xpZone(), local: !0, study: !0, trees: !0 });
+}
+// område og koordinattransformasjoner
+function xpCtx(o) {
+  const epsg = "EPSG:258" + o.zone,
+    A = 33 === o.zone ? (p) => [p[0] + O[0], p[1] + O[1]] : (p) => proj4("EPSG:25833", epsg, [p[0] + O[0], p[1] + O[1]]),
+    Wg = (ll) => proj4("EPSG:4326", epsg, ll),
+    inv = (p) => proj4(epsg, "EPSG:4326", p);
+  let bb;
+  if ("all" === o.pad) {
+    const e = texExt(),
+      cs = [[e.x0, e.y1], [e.x0 + e.w, e.y1], [e.x0, e.y1 - e.h], [e.x0 + e.w, e.y1 - e.h]].map(A);
+    bb = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))];
+  } else {
+    const pr = rings(D.plot).flat(2).map(Wg);
+    bb = [Math.min(...pr.map((c) => c[0])) - o.pad, Math.min(...pr.map((c) => c[1])) - o.pad, Math.max(...pr.map((c) => c[0])) + o.pad, Math.max(...pr.map((c) => c[1])) + o.pad];
+  }
+  bb = [Math.floor(bb[0]), Math.floor(bb[1]), Math.ceil(bb[2]), Math.ceil(bb[3])];
+  const org = o.local ? [100 * Math.floor(bb[0] / 100), 100 * Math.floor(bb[1] / 100)] : [0, 0];
+  return { zone: o.zone, epsg, A, Wg, inv, bb, org, w: bb[2] - bb[0], h: bb[3] - bb[1] };
+}
+// terreng (DTM) og overflate (DOM) fra høydedata.no rett i valgt koordinatsystem
+async function xpGrid(X) {
+  const span = Math.max(X.w, X.h),
+    res = span <= 320 ? 0.5 : span <= 700 ? 1 : 2,
+    W = Math.round(X.w / res),
+    H = Math.round(X.h / res),
+    url = (s) =>
+      `https://hoydedata.no/arcgis/rest/services/${s}/ImageServer/exportImage?` +
+      new URLSearchParams({ bbox: X.bb.join(","), bboxSR: 25800 + X.zone, imageSR: 25800 + X.zone, size: W + "," + H, format: "bsq", pixelType: "F32", noData: "-9999", interpolation: "RSP_BilinearInterpolation", f: "image" }),
+    parse = (u) => {
+      if (!u || u.length < W * H * 4) return null;
+      const f = new Float32Array(u.buffer.slice(u.byteOffset, u.byteOffset + W * H * 4));
+      let s = 0, n = 0;
+      for (let i = 0; i < f.length; i++) (f[i] > -500 && f[i] < 3e3 ? (s += f[i], n++) : (f[i] = NaN));
+      if (n < 0.2 * f.length) return null;
+      // hull: nærmeste gyldige verdi i raden, ellers snitt
+      const avg = s / n;
+      for (let j = 0; j < H; j++) {
+        let last = NaN;
+        for (let i = 0; i < W; i++) {
+          const k = j * W + i;
+          f[k] == f[k] ? (last = f[k]) : (f[k] = last);
+        }
+        for (let i = W - 1; i >= 0; i--) {
+          const k = j * W + i;
+          f[k] == f[k] ? (last = f[k]) : (f[k] = last == last ? last : avg);
+        }
+      }
+      return f;
+    };
+  const [dt, ds] = await Promise.all([NET.get(url("DTM"), { type: "bin", timeout: 90 }), NET.get(url("DOM"), { type: "bin", timeout: 90 }).catch(() => null)]);
+  const z = parse(dt);
+  if (!z) throw new Error("Fikk ikke terreng fra høydedata.no");
+  return { x0: X.bb[0], y1: X.bb[3], res, W, H, z, s: parse(ds) };
+}
+function gz(G, E, N, arr) {
+  arr = arr || G.z;
+  const a = (E - G.x0) / G.res - 0.5,
+    b = (G.y1 - N) / G.res - 0.5,
+    i = Math.max(0, Math.min(G.W - 2, Math.floor(a))),
+    j = Math.max(0, Math.min(G.H - 2, Math.floor(b))),
+    u = Math.max(0, Math.min(1, a - i)),
+    v = Math.max(0, Math.min(1, b - j)),
+    W = G.W;
+  return arr[j * W + i] * (1 - u) * (1 - v) + arr[j * W + i + 1] * u * (1 - v) + arr[(j + 1) * W + i] * (1 - u) * v + arr[(j + 1) * W + i + 1] * u * v;
+}
+// ---- geometri: alle meshes i absolutte koordinater {name, kind, V:[[E,N,Z]], F:[[a,b,c]], uv?}
+function xpTerrain(G) {
+  const k = Math.max(1, Math.ceil(Math.sqrt((G.W * G.H) / 90000))),
+    nx = Math.floor((G.W - 1) / k) + 1,
+    ny = Math.floor((G.H - 1) / k) + 1,
+    V = [], F = [], uv = [], ww = G.W * G.res, hh = G.H * G.res;
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const E = G.x0 + (i * k + 0.5) * G.res, N = G.y1 - (j * k + 0.5) * G.res;
+      V.push([E, N, G.z[j * k * G.W + i * k]]);
+      uv.push([(E - G.x0) / ww, 1 - (G.y1 - N) / hh]);
+    }
+  for (let j = 0; j < ny - 1; j++)
+    for (let i = 0; i < nx - 1; i++) {
+      const a = j * nx + i;
+      F.push([a, a + nx, a + 1], [a + 1, a + nx, a + nx + 1]);
+    }
+  return { name: "Terreng", kind: "terrain", V, F, uv };
+}
+async function xpBuildings(X, G, o) {
+  // FKB-omriss for hele området (kommunens kartgrunnlag); typer fra appens bygg
+  let list = D.F.bygg.slice();
+  const cs = [[X.bb[0], X.bb[1]], [X.bb[2], X.bb[1]], [X.bb[0], X.bb[3]], [X.bb[2], X.bb[3]]].map((p) => proj4(X.epsg, "EPSG:25833", p)),
+    b33 = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))],
+    R = D.RT || D.R,
+    inside = b33[0] >= O[0] - R && b33[2] <= O[0] + R && b33[1] >= O[1] - R && b33[3] <= O[1] + R;
+  if (!inside || "fkb" !== D.F.byggSrc)
+    try {
+      const mk = await fkbMask("bygning", b33, 0.25),
+        ps = maskPolys(mk, 6);
+      ps.length &&
+        (list = ps.map((p) => {
+          const o2 = D.F.bygg.find((b) => Geo.area(Geo.inter(b.g, p.g)) > 0.3 * Math.min(p.area, b.area || 1));
+          return { g: p.g, area: p.area, type: o2 ? o2.type : p.area < 40 ? "garage" : "house", lev: o2 && o2.lev, h: o2 && o2.h, on: Geo.area(Geo.inter(p.g, D.plot)) > Math.max(4, 0.3 * p.area) };
+        }));
+    } catch (e) {}
+  const gone = o.study && D.lots ? new Set(D.F.bygg.filter((b) => b.on && D.lots.some((l) => l && !l.keepExist && Geo.area(Geo.inter(l.g, b.g)) > 0.4 * (b.area || 1))).map((b) => b.g)) : new Set(),
+    goneG = [...gone],
+    out = [], riv = [];
+  const zG = (x, y) => { const p = X.A([x, y]); return gz(G, p[0], p[1]); },
+    zS = G.s ? (x, y) => { const p = X.A([x, y]); return gz(G, p[0], p[1], G.s); } : null;
+  list.forEach((b, n) => {
+    const ring = rings(b.g)[0][0].map(X.Wg);
+    if (!ring.some((p) => p[0] > X.bb[0] && p[0] < X.bb[2] && p[1] > X.bb[1] && p[1] < X.bb[3])) return;
+    // revet i mulighetsstudien?
+    if (goneG.length && goneG.some((g) => Geo.area(Geo.inter(g, b.g)) > 0.5 * (b.area || Geo.area(b.g)))) return void riv.push(ring);
+    let me = null;
+    try {
+      me = bldMesh(b, zG, zS);
+    } catch (e) {}
+    if (!me) return;
+    out.push({ name: (b.on ? "Eksisterende bygg på tomta" : "Bygg") + " " + (out.length + 1), kind: b.on ? "bygg_tomt" : "bygg", V: me.V.map((v) => [...X.A(v), v[2]]), F: me.F, ring, wallF: me.wallF, roofEnd: me.roofEnd });
+  });
+  return { list: out, riv };
+}
+function xpTrees(X, G, blds) {
+  if (!G.s) return [];
+  const W = G.W, H = G.H, res = G.res, S = G.s, Z = G.z, out = [],
+    cv = document.createElement("canvas");
+  // byggmaske (med 1,5 m buffer) så tak ikke blir trær
+  cv.width = W;
+  cv.height = H;
+  const c = cv.getContext("2d");
+  c.fillStyle = "#000";
+  c.strokeStyle = "#000";
+  c.lineWidth = 3 / res;
+  blds.forEach((b) => {
+    c.beginPath();
+    b.ring.forEach((p, i) => c[i ? "lineTo" : "moveTo"]((p[0] - G.x0) / res, (G.y1 - p[1]) / res));
+    c.closePath();
+    c.fill();
+    c.stroke();
+  });
+  const M = c.getImageData(0, 0, W, H).data,
+    r = Math.max(2, Math.round(2.5 / res));
+  for (let y = r; y < H - r; y++)
+    for (let x = r; x < W - r; x++) {
+      const i = y * W + x, h = S[i] - Z[i];
+      if (h < 3 || h > 45 || M[4 * i + 3] > 0) continue;
+      let top = !0;
+      for (let dy = -r; dy <= r && top; dy++) for (let dx = -r; dx <= r; dx++) if ((dx || dy) && S[i + dy * W + dx] > S[i]) { top = !1; break; }
+      if (!top) continue;
+      const cu = Math.abs(S[i - 1] + S[i + 1] - 2 * S[i]) + Math.abs(S[i - W] + S[i + W] - 2 * S[i]);
+      if (cu < 0.25 * res) continue;
+      out.push({ x: G.x0 + (x + 0.5) * res, y: G.y1 - (y + 0.5) * res, z: Z[i], h, r: Math.max(1.4, Math.min(5.5, 0.22 * h)) });
+      if (out.length > 4000) return out;
+    }
+  return out;
+}
+function xpTreeMesh(T) {
+  const V = [], F = [], s = 8;
+  T.forEach((t) => {
+    const b = V.length;
+    V.push([t.x, t.y, t.z]);
+    // stamme opp til kronen, krone som dobbel kjegle
+    const zc = t.z + 0.6 * t.h;
+    for (let k = 0; k < s; k++) {
+      const a = (2 * Math.PI * k) / s;
+      V.push([t.x + t.r * Math.cos(a), t.y + t.r * Math.sin(a), zc]);
+    }
+    V.push([t.x, t.y, t.z + t.h], [t.x, t.y, t.z + 0.3 * t.h]);
+    for (let k = 0; k < s; k++) {
+      const p = b + 1 + k, q = b + 1 + ((k + 1) % s);
+      F.push([p, q, b + s + 1], [q, p, b + s + 2]);
+    }
+    // stamme: tynn trekant fra bakken
+    const tw = 0.18;
+    V.push([t.x - tw, t.y, t.z], [t.x + tw, t.y, t.z]);
+    F.push([b + s + 3, b + s + 4, b + s + 2], [b + s + 4, b + s + 3, b + s + 2]);
+  });
+  return { name: "Trær (fra laserdata)", kind: "tre", V, F };
+}
+// husforslag som enkle volum med saltak (samme mål som i 3D-visningen)
+function xpHouses(X, G) {
+  const out = [], z = (x, y) => { const p = X.A([x, y]); return gz(G, p[0], p[1]); },
+    fri = "fritid" === D.cat || "spredtfritid" === D.cat,
+    lots = D.lots ? D.lots.filter(Boolean) : D.prop ? [{ prop: D.prop, name: "Hus" }] : [];
+  lots.forEach((lt) => {
+    const e = lt.prop;
+    if (e) {
+      const n = z(e.c[0], e.c[1]),
+        r = fri ? 3.2 : 1 === e.etg ? Math.min(D.params.gesims, 3.4) : Math.min(D.params.gesims, 6.3),
+        a = Math.min(D.params.mone, r + (fri ? 1.6 : 1 === e.etg ? 2.4 : 2.6)),
+        lo = Math.min(...e.rc.map((q) => z(q[0], q[1]))) - 0.2,
+        cA = Math.cos(e.a), sA = Math.sin(e.a),
+        P = (px, py, h) => { const L0 = [e.c[0] + px * cA - py * sA, e.c[1] + px * sA + py * cA]; return [...X.A(L0), h]; },
+        w = e.w / 2, d = e.d / 2, f = w + 0.4, u = d + 0.4,
+        V = [P(-w, -d, lo), P(w, -d, lo), P(w, d, lo), P(-w, d, lo), P(-w, -d, n + r), P(w, -d, n + r), P(w, d, n + r), P(-w, d, n + r), P(-w, 0, n + a), P(w, 0, n + a), P(-f, -u, n + r), P(f, -u, n + r), P(f, u, n + r), P(-f, u, n + r), P(-f, 0, n + a), P(f, 0, n + a)],
+        F = [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7], [4, 8, 7], [5, 6, 9], [0, 2, 1], [0, 3, 2]],
+        wallF = F.length;
+      F.push([10, 11, 15], [10, 15, 14], [13, 14, 15], [13, 15, 12]);
+      out.push({ name: "Husforslag " + (lt.name || "").replace("Tomt ", ""), kind: "hus", V, F, wallF, ring: V.slice(0, 4), gulv: n, gesims: n + r, mone: n + a, c: X.A(e.c) });
+    }
+    const g = lt.gar;
+    if (g) {
+      const n = z(g.c[0], g.c[1]), lo = Math.min(...g.rc.map((q) => z(q[0], q[1]))) - 0.2, hi = n + 2.9,
+        V = [...g.rc.map((q) => [...X.A(q), lo]), ...g.rc.map((q) => [...X.A(q), hi])],
+        F = [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7], [4, 5, 6], [4, 6, 7], [0, 2, 1], [0, 3, 2]];
+      out.push({ name: "Garasje/bod " + (lt.name || "").replace("Tomt ", ""), kind: "garasje", V, F, wallF: 8, ring: V.slice(0, 4) });
+    }
+  });
+  return out;
+}
+// høydekurver med «marching squares» på lett glattet terreng
+function xpContours(G, step) {
+  const W = G.W, H = G.H, z = new Float32Array(W * H);
+  // 3×3 glatting to ganger (fjerner laserstøy, beholder formen)
+  let a = G.z;
+  for (let it = 0; it < 2; it++) {
+    for (let j = 0; j < H; j++)
+      for (let i = 0; i < W; i++) {
+        let s = 0, n = 0;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const x = i + di, y = j + dj; x >= 0 && y >= 0 && x < W && y < H && ((s += a[y * W + x]), n++); }
+        z[j * W + i] = s / n;
+      }
+    a = Float32Array.from(z);
+  }
+  let mn = 1 / 0, mx = -1 / 0;
+  for (const v of z) (v < mn && (mn = v), v > mx && (mx = v));
+  const P = (i, j) => [G.x0 + (i + 0.5) * G.res, G.y1 - (j + 0.5) * G.res], out = [];
+  for (let lv = Math.ceil(mn / step) * step; lv <= mx; lv += step) {
+    const L0 = Math.round(lv * 100) / 100, segs = new Map(), adj = new Map(),
+      ek = (i, j, h) => (h ? "h" : "v") + i + "_" + j,
+      ep = (i, j, h) => {
+        const z0 = z[j * W + i], z1 = h ? z[j * W + i + 1] : z[(j + 1) * W + i], t = (L0 - z0) / (z1 - z0 || 1e-9), p = P(i, j);
+        return h ? [p[0] + t * G.res, p[1]] : [p[0], p[1] - t * G.res];
+      },
+      add = (a1, b1) => {
+        const id = segs.size;
+        segs.set(id, [a1, b1]);
+        [a1, b1].forEach((k) => (adj.has(k) ? adj.get(k).push(id) : adj.set(k, [id])));
+      };
+    for (let j = 0; j < H - 1; j++)
+      for (let i = 0; i < W - 1; i++) {
+        const v0 = z[j * W + i] >= L0, v1 = z[j * W + i + 1] >= L0, v2 = z[(j + 1) * W + i + 1] >= L0, v3 = z[(j + 1) * W + i] >= L0,
+          c = (v0 ? 1 : 0) | (v1 ? 2 : 0) | (v2 ? 4 : 0) | (v3 ? 8 : 0);
+        if (0 === c || 15 === c) continue;
+        const T = ek(i, j, 1), R = ek(i + 1, j, 0), B = ek(i, j + 1, 1), Lf = ek(i, j, 0),
+          tab = { 1: [[Lf, T]], 2: [[T, R]], 3: [[Lf, R]], 4: [[R, B]], 5: [[Lf, T], [R, B]], 6: [[T, B]], 7: [[Lf, B]], 8: [[B, Lf]], 9: [[B, T]], 10: [[T, R], [B, Lf]], 11: [[B, R]], 12: [[R, Lf]], 13: [[R, T]], 14: [[T, Lf]] };
+        tab[c].forEach((s) => add(s[0], s[1]));
+      }
+    const used = new Set(), pt = (k) => { const h = "h" === k[0], [i, j] = k.slice(1).split("_").map(Number); return ep(i, j, h); };
+    segs.forEach((s, id) => {
+      if (used.has(id)) return;
+      used.add(id);
+      const line = [s[0], s[1]];
+      for (const dir of [1, 0]) {
+        for (;;) {
+          const end = dir ? line[line.length - 1] : line[0], nx = (adj.get(end) || []).find((x) => !used.has(x));
+          if (void 0 === nx) break;
+          used.add(nx);
+          const q = segs.get(nx), o2 = q[0] === end ? q[1] : q[0];
+          dir ? line.push(o2) : line.unshift(o2);
+        }
+      }
+      const pts = line.map(pt), closed = line[0] === line[line.length - 1];
+      if (pts.length < 3) return;
+      const tol = 0.08 * Math.max(1, G.res * 2);
+      let sp = pts;
+      if (closed) {
+        let far = 0, fd = -1;
+        pts.forEach((q, k) => { const dd = Math.hypot(q[0] - pts[0][0], q[1] - pts[0][1]); dd > fd && ((fd = dd), (far = k)); });
+        sp = [...rdp(pts.slice(0, far + 1), tol).slice(0, -1), ...rdp(pts.slice(far), tol)];
+      } else sp = rdp(pts, tol);
+      out.push({ z: L0, pts: sp, closed, idx: Math.abs(L0 / 5 - Math.round(L0 / 5)) < 1e-6 });
+    });
+  }
+  return out;
+}
+// kvoter: tomtehjørner, rutenett på tomta, høyeste/laveste punkt, bygghjørner
+function xpSpots(X, G, houses) {
+  const out = [], seen = [],
+    put = (E, N, t, pre) => {
+      if (seen.some((s) => Math.hypot(s[0] - E, s[1] - N) < 3)) return;
+      seen.push([E, N]);
+      out.push({ E, N, z: gz(G, E, N), t, pre });
+    },
+    ring = rings(D.plot)[0][0].map(X.Wg);
+  ring.slice(0, -1).forEach((p) => put(p[0], p[1], "hjørne"));
+  const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]),
+    st = D.area < 1500 ? 5 : D.area < 6000 ? 10 : 20;
+  let hi = null, lo = null;
+  for (let x = Math.ceil(Math.min(...xs) / st) * st; x < Math.max(...xs); x += st)
+    for (let y = Math.ceil(Math.min(...ys) / st) * st; y < Math.max(...ys); y += st) {
+      if (!pip([x, y], ring)) continue;
+      put(x, y, "terreng");
+    }
+  for (let x = Math.min(...xs); x < Math.max(...xs); x += 1)
+    for (let y = Math.min(...ys); y < Math.max(...ys); y += 1) {
+      if (!pip([x, y], ring)) continue;
+      const v = gz(G, x, y);
+      (!hi || v > hi.z) && (hi = { E: x, N: y, z: v });
+      (!lo || v < lo.z) && (lo = { E: x, N: y, z: v });
+    }
+  hi && out.push({ ...hi, t: "høyeste punkt", pre: "Topp +" });
+  lo && out.push({ ...lo, t: "laveste punkt", pre: "Bunn +" });
+  houses.filter((h) => "hus" === h.kind).forEach((h) => {
+    out.push({ E: h.c[0], N: h.c[1], z: h.gulv, t: "terreng midt i huset", pre: "T +" });
+    out.push({ E: h.c[0], N: h.c[1] - 1.6, z: h.mone, t: "møne", pre: "Mone +" });
+  });
+  return out;
+}
+// 2D-linjer (alle i absolutte koordinater)
+// klipp linjer mot området (segmentvis, Liang–Barsky)
+function xpClipLine(pts, b) {
+  const out = [];
+  let cur = [];
+  const inB = (p) => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p = pts[i], q = pts[i + 1];
+    let t0 = 0, t1 = 1;
+    const dx = q[0] - p[0], dy = q[1] - p[1], P = [-dx, dx, -dy, dy], Q = [p[0] - b[0], b[2] - p[0], p[1] - b[1], b[3] - p[1]];
+    let ok = !0;
+    for (let k = 0; k < 4; k++) {
+      if (0 === P[k]) { Q[k] < 0 && (ok = !1); continue; }
+      const r = Q[k] / P[k];
+      P[k] < 0 ? r > t0 && (t0 = r) : r < t1 && (t1 = r);
+    }
+    if (!ok || t0 > t1) { cur.length > 1 && out.push(cur); cur = []; continue; }
+    const a = [p[0] + t0 * dx, p[1] + t0 * dy], c = [p[0] + t1 * dx, p[1] + t1 * dy];
+    cur.length || cur.push(a);
+    cur.push(c);
+    if (t1 < 1) { cur.length > 1 && out.push(cur); cur = []; }
+  }
+  cur.length > 1 && out.push(cur);
+  return out;
+}
+function xp2D(X, o, riv) {
+  const L2 = [],
+    ln = (layer, pts, closed) => {
+      if (pts.length < 2) return;
+      const b = X.bb, inB = (p) => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
+      if (closed) {
+        const r = pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1] ? pts.slice(0, -1) : pts;
+        // helt innenfor: lukket flate; ellers bare de synlige linjene (ingen falske kanter langs utsnittet)
+        if (r.every(inB)) return void (r.length > 2 && L2.push({ layer, pts: r, closed: !0 }));
+        xpClipLine(r.concat([r[0]]), b).forEach((p) => L2.push({ layer, pts: p, closed: !1 }));
+      } else xpClipLine(pts, X.bb).forEach((p) => L2.push({ layer, pts: p, closed: !1 }));
+    },
+    poly = (layer, g) => g && rings(g).forEach((pg) => pg.forEach((r) => ln(layer, r.map(X.Wg), !0))),
+    loc = (layer, rc, closed) => ln(layer, rc.map(X.A), closed);
+  poly("TOMT", D.plot);
+  D.F.teiger.forEach((t) => t.own || poly("EIENDOMSGRENSER", t.g));
+  D.F.bygg.forEach((b) => poly(b.on ? "BYGG_TOMT" : "BYGG", b.g));
+  riv.forEach((r) => ln("BYGG_RIVES", r, !0));
+  (D.F.roads || []).forEach((r) => r.geom && ((r.geom.geometry || r.geom).coordinates || []).forEach((l) => ln("VEI_SENTERLINJE", l.map(X.Wg), !1)));
+  D.byg && poly("BYGGBART_AREAL", D.byg);
+  if (o.study) {
+    roadPoly() && poly("VEI_TEGNET", roadPoly());
+    (D.lots || []).forEach((l) => {
+      if (!l) return;
+      poly("TOMTEFORSLAG", l.g);
+      l.prop && loc("HUSFORSLAG", l.prop.rc, !0);
+      l.gar && loc("GARASJE_BOD", l.gar.rc, !0);
+      l.pad && loc("PARKERING", l.pad.rc, !0);
+      l.drv && poly("INNKJORING", l.drv);
+    });
+    !D.lots && D.prop && loc("HUSFORSLAG", D.prop.rc, !0);
+    (D.lekAreas || []).forEach((a) => poly("LEKEPLASS", a.g));
+  }
+  return L2;
+}
+// ---- skrivere
+const XP_COL = { terrain: [0.62, 0.66, 0.52], bygg: [0.85, 0.83, 0.79], bygg_tomt: [0.85, 0.8, 0.72], tak: [0.55, 0.53, 0.5], hus: [0.93, 0.89, 0.8], husTak: [0.36, 0.33, 0.3], garasje: [0.73, 0.7, 0.66], tre: [0.36, 0.5, 0.3] };
+const xn = (v) => (Math.round(v * 1e3) / 1e3).toFixed(3);
+function ifcStr(s) {
+  return "'" + String(s).replace(/'/g, "''").replace(/\\/g, "\\\\").replace(/[^\x20-\x7e]/g, (c) => "\\X2\\" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "\\X0\\") + "'";
+}
+function ifcGuid() {
+  const c = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+  let s = c[Math.floor(Math.random() * 4)];
+  for (let i = 1; i < 22; i++) s += c[Math.floor(Math.random() * 64)];
+  return "'" + s + "'";
+}
+function xpIFC(X, meshes, meta) {
+  const L = [];
+  let n = 0;
+  const e = (s) => (L.push("#" + ++n + "=" + s + ";"), "#" + n),
+    org = X.org;
+  e("IFCPERSON($,$," + ifcStr("") + ",$,$,$,$,$)");
+  const org1 = e("IFCORGANIZATION($," + ifcStr("Vårdal Arkitekter") + ",$,$,$)");
+  e("IFCPERSONANDORGANIZATION(#1," + org1 + ",$)");
+  const app = e("IFCAPPLICATION(" + org1 + ",'13'," + ifcStr("Mulighetsstudie") + ",'MS')"),
+    oh = e("IFCOWNERHISTORY(#3," + app + ",$,.ADDED.,$,$,$," + Math.floor(Date.now() / 1e3) + ")"),
+    uL = e("IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)"),
+    uA = e("IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.)"),
+    uV = e("IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.)"),
+    uR = e("IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.)"),
+    units = e(`IFCUNITASSIGNMENT((${uL},${uA},${uV},${uR}))`),
+    p0 = e("IFCCARTESIANPOINT((0.,0.,0.))"),
+    dz = e("IFCDIRECTION((0.,0.,1.))"),
+    dx = e("IFCDIRECTION((1.,0.,0.))"),
+    ax = e(`IFCAXIS2PLACEMENT3D(${p0},${dz},${dx})`),
+    tn = e("IFCDIRECTION((0.,1.))"),
+    ctx = e(`IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,${ax},${tn})`),
+    body = e(`IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,${ctx},$,.MODEL_VIEW.,$)`),
+    crs = e(`IFCPROJECTEDCRS('EPSG:258${X.zone}',${ifcStr("ETRS89 / UTM sone " + X.zone + "N")},'ETRS89','NN2000','UTM','${X.zone}N',${uL})`);
+  e(`IFCMAPCONVERSION(${ctx},${crs},${xn(org[0])},${xn(org[1])},0.,1.,0.,1.)`);
+  const proj = e(`IFCPROJECT(${ifcGuid()},${oh},${ifcStr(meta.title)},${ifcStr("Mulighetsstudie – kart og terreng")},$,$,$,(${ctx}),${units})`),
+    lpS = e(`IFCLOCALPLACEMENT($,${ax})`),
+    site = e(`IFCSITE(${ifcGuid()},${oh},${ifcStr(meta.site)},${ifcStr(meta.desc)},$,${lpS},$,$,.ELEMENT.,$,$,0.,$,$)`),
+    lpB = e(`IFCLOCALPLACEMENT(${lpS},${ax})`),
+    bld = e(`IFCBUILDING(${ifcGuid()},${oh},${ifcStr("Omgivelser")},$,$,${lpB},$,$,.ELEMENT.,$,$,$)`),
+    lpF = e(`IFCLOCALPLACEMENT(${lpB},${ax})`),
+    sto = e(`IFCBUILDINGSTOREY(${ifcGuid()},${oh},${ifcStr("Kart")},$,$,${lpF},$,$,.ELEMENT.,0.)`);
+  e(`IFCRELAGGREGATES(${ifcGuid()},${oh},$,$,${proj},(${site}))`);
+  e(`IFCRELAGGREGATES(${ifcGuid()},${oh},$,$,${site},(${bld}))`);
+  e(`IFCRELAGGREGATES(${ifcGuid()},${oh},$,$,${bld},(${sto}))`);
+  const styles = {},
+    style = (k) => {
+      if (styles[k]) return styles[k];
+      const c = XP_COL[k] || [0.8, 0.8, 0.8],
+        rgb = e(`IFCCOLOURRGB($,${c.map((v) => v.toFixed(3)).join(",")})`),
+        sh = e(`IFCSURFACESTYLESHADING(${rgb},0.)`);
+      return (styles[k] = e(`IFCSURFACESTYLE(${ifcStr(k)},.BOTH.,(${sh}))`));
+    },
+    els = [],
+    pt = (v) => `(${xn(v[0] - org[0])},${xn(v[1] - org[1])},${xn(v[2])})`,
+    face = (V, F, st) => {
+      const pl = e(`IFCCARTESIANPOINTLIST3D((${V.map(pt).join(",")}))`),
+        fs = e(`IFCTRIANGULATEDFACESET(${pl},$,$,(${F.map((f) => `(${f[0] + 1},${f[1] + 1},${f[2] + 1})`).join(",")}),$)`);
+      e(`IFCSTYLEDITEM(${fs},(${style(st)}),$)`);
+      return fs;
+    };
+  meshes.forEach((m) => {
+    // vegger og tak som egne flater (egne farger)
+    const items = [];
+    if (m.wallF && m.wallF < m.F.length) {
+      const roofEnd = m.roofEnd || m.F.length,
+        walls = m.F.slice(0, m.wallF).concat(m.F.slice(roofEnd)),
+        roof = m.F.slice(m.wallF, roofEnd),
+        isH = "hus" === m.kind;
+      items.push(face(m.V, walls, m.kind), face(m.V, roof, isH ? "husTak" : "tak"));
+    } else items.push(face(m.V, m.F, m.kind));
+    const rep = e(`IFCSHAPEREPRESENTATION(${body},'Body','Tessellation',(${items.join(",")}))`),
+      pds = e(`IFCPRODUCTDEFINITIONSHAPE($,$,(${rep}))`),
+      lp = e(`IFCLOCALPLACEMENT(${lpF},${ax})`),
+      g = ifcGuid(),
+      nm = ifcStr(m.name),
+      ds = ifcStr(m.desc || "");
+    els.push(
+      "terrain" === m.kind
+        ? e(`IFCGEOGRAPHICELEMENT(${g},${oh},${nm},${ds},$,${lp},${pds},$,.TERRAIN.)`)
+        : "tre" === m.kind
+          ? e(`IFCGEOGRAPHICELEMENT(${g},${oh},${nm},${ds},'Vegetasjon',${lp},${pds},$,.USERDEFINED.)`)
+          : e(`IFCBUILDINGELEMENTPROXY(${g},${oh},${nm},${ds},${ifcStr(m.kind)},${lp},${pds},$,.NOTDEFINED.)`),
+    );
+  });
+  e(`IFCRELCONTAINEDINSPATIALSTRUCTURE(${ifcGuid()},${oh},$,$,(${els.join(",")}),${sto})`);
+  const ts = new Date().toISOString().slice(0, 19);
+  return `ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\nFILE_NAME(${ifcStr(meta.file)},'${ts}',(${ifcStr("Vårdal Arkitekter")}),(${ifcStr("Vårdal Arkitekter")}),'Mulighetsstudie','Mulighetsstudie','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n${L.join("\n")}\nENDSEC;\nEND-ISO-10303-21;\n`;
+}
+const XP_LAY = { TOMT: 1, EIENDOMSGRENSER: 8, BYGG: 252, BYGG_TOMT: 30, BYGG_RIVES: 6, VEI_SENTERLINJE: 9, VEI_TEGNET: 40, BYGGBART_AREAL: 3, TOMTEFORSLAG: 5, HUSFORSLAG: 2, GARASJE_BOD: 42, PARKERING: 151, INNKJORING: 151, LEKEPLASS: 84, KOTE_1M: 254, KOTE_5M: 33, KOTE_TEKST: 33, KVOTER: 7, RUTENETT_100M: 251, TERRENG: 82, BYGG_3D: 253, TAK_3D: 13, HUSFORSLAG_3D: 2, TRAER: 94 };
+function xpDXF(X, ents) {
+  const mm = (v) => Math.round(v * 1e3),
+    o = X.org,
+    E = [],
+    g = (...a) => { for (let i = 0; i < a.length; i += 2) E.push(a[i], a[i + 1]); },
+    used = new Set();
+  ents.forEach((t) => {
+    used.add(t.layer);
+    if ("line" === t.k) {
+      const flat = t.pts.every((p) => p.length < 3);
+      g(0, "POLYLINE", 8, t.layer, 66, 1, 10, 0, 20, 0, 30, flat ? mm(t.z || 0) : 0, 70, (t.closed ? 1 : 0) | (flat ? 0 : 8));
+      t.pts.forEach((p) => g(0, "VERTEX", 8, t.layer, 10, mm(p[0] - o[0]), 20, mm(p[1] - o[1]), 30, flat ? mm(t.z || 0) : mm(p[2]), 70, flat ? 0 : 32));
+      g(0, "SEQEND", 8, t.layer);
+    } else if ("text" === t.k) g(0, "TEXT", 8, t.layer, 10, mm(t.p[0] - o[0]), 20, mm(t.p[1] - o[1]), 30, mm(t.z || 0), 40, mm(t.h), 1, t.s, 50, (t.rot || 0).toFixed(1));
+    else if ("point" === t.k) g(0, "POINT", 8, t.layer, 10, mm(t.p[0] - o[0]), 20, mm(t.p[1] - o[1]), 30, mm(t.p[2]));
+    else if ("face" === t.k) {
+      const [a, b, c] = t.v;
+      g(0, "3DFACE", 8, t.layer, 10, mm(a[0] - o[0]), 20, mm(a[1] - o[1]), 30, mm(a[2]), 11, mm(b[0] - o[0]), 21, mm(b[1] - o[1]), 31, mm(b[2]), 12, mm(c[0] - o[0]), 22, mm(c[1] - o[1]), 32, mm(c[2]), 13, mm(c[0] - o[0]), 23, mm(c[1] - o[1]), 33, mm(c[2]));
+    }
+  });
+  const H = [],
+    h = (...a) => { for (let i = 0; i < a.length; i += 2) H.push(a[i], a[i + 1]); };
+  h(0, "SECTION", 2, "HEADER", 9, "$ACADVER", 1, "AC1009", 9, "$INSBASE", 10, 0, 20, 0, 30, 0, 9, "$EXTMIN", 10, mm(X.bb[0] - o[0]), 20, mm(X.bb[1] - o[1]), 30, 0, 9, "$EXTMAX", 10, mm(X.bb[2] - o[0]), 20, mm(X.bb[3] - o[1]), 30, 0, 0, "ENDSEC");
+  h(0, "SECTION", 2, "TABLES", 0, "TABLE", 2, "LTYPE", 70, 1, 0, "LTYPE", 2, "CONTINUOUS", 70, 0, 3, "Solid line", 72, 65, 73, 0, 40, 0, 0, "ENDTAB");
+  h(0, "TABLE", 2, "LAYER", 70, used.size + 1, 0, "LAYER", 2, "0", 70, 0, 62, 7, 6, "CONTINUOUS");
+  used.forEach((l) => h(0, "LAYER", 2, l, 70, 0, 62, XP_LAY[l] || 7, 6, "CONTINUOUS"));
+  h(0, "ENDTAB", 0, "ENDSEC", 0, "SECTION", 2, "ENTITIES");
+  const all = H.concat(E, [0, "ENDSEC", 0, "EOF"]), out = [];
+  for (let i = 0; i < all.length; i += 2) out.push(String(all[i]).padStart(3, " "), String(all[i + 1]));
+  return out.join("\r\n") + "\r\n";
+}
+// OBJ (Y opp, lokalt nullpunkt), med flyfoto som tekstur på terrenget
+function xpOBJ(X, meshes, hasImg) {
+  const o = X.org, v = [], mtl = ["# Mulighetsstudie – materialer"], used = new Set();
+  let base = 1, tb = 1;
+  v.push("# Mulighetsstudie – 3D-modell. Enhet meter, Y opp. Lokalt nullpunkt E " + o[0] + " N " + o[1] + " (EPSG:258" + X.zone + "), høyder NN2000.", "mtllib modell.mtl");
+  const put = (m, F, mat) => {
+    if (!F.length) return;
+    used.add(mat);
+    v.push("usemtl " + mat);
+    F.forEach((f) => v.push(m.uv ? `f ${f[0] + base}/${f[0] + tb} ${f[1] + base}/${f[1] + tb} ${f[2] + base}/${f[2] + tb}` : `f ${f[0] + base} ${f[1] + base} ${f[2] + base}`));
+  };
+  meshes.forEach((m) => {
+    v.push("o " + m.name.replace(/\s+/g, "_"));
+    m.V.forEach((p) => v.push(`v ${xn(p[0] - o[0])} ${xn(p[2])} ${xn(-(p[1] - o[1]))}`));
+    m.uv && m.uv.forEach((t) => v.push(`vt ${t[0].toFixed(5)} ${t[1].toFixed(5)}`));
+    if (m.wallF && m.wallF < m.F.length) {
+      const re = m.roofEnd || m.F.length;
+      put(m, m.F.slice(0, m.wallF).concat(m.F.slice(re)), m.kind);
+      put(m, m.F.slice(m.wallF, re), "hus" === m.kind ? "husTak" : "tak");
+    } else put(m, m.F, m.kind);
+    base += m.V.length;
+    m.uv && (tb += m.uv.length);
+  });
+  used.forEach((k) => {
+    const c = XP_COL[k] || [0.8, 0.8, 0.8];
+    mtl.push("newmtl " + k, "Kd " + c.join(" "), "Ka 0 0 0", "Ks 0 0 0", "d 1", "illum 1");
+    "terrain" === k && hasImg && mtl.push("Kd 1 1 1", "map_Kd flyfoto.jpg");
+  });
+  return { obj: v.join("\n") + "\n", mtl: mtl.join("\n") + "\n" };
+}
+// GLB (glTF 2.0) – Y opp, lokalt nullpunkt, flyfoto som tekstur
+function xpGLB(X, meshes, jpg) {
+  const o = X.org, bins = [], views = [], acc = [], mats = [], gm = [], nodes = [], matIx = {};
+  let off = 0;
+  const push = (arr, target) => {
+      const b = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), pad = (4 - (b.length % 4)) % 4;
+      bins.push(b, new Uint8Array(pad));
+      views.push({ buffer: 0, byteOffset: off, byteLength: b.length, ...(target ? { target } : {}) });
+      off += b.length + pad;
+      return views.length - 1;
+    },
+    mat = (k) => {
+      if (k in matIx) return matIx[k];
+      const c = XP_COL[k] || [0.8, 0.8, 0.8], m = { name: k, pbrMetallicRoughness: { baseColorFactor: [...c, 1], metallicFactor: 0, roughnessFactor: 0.9 }, doubleSided: !0 };
+      "terrain" === k && jpg && ((m.pbrMetallicRoughness.baseColorFactor = [1, 1, 1, 1]), (m.pbrMetallicRoughness.baseColorTexture = { index: 0 }));
+      mats.push(m);
+      return (matIx[k] = mats.length - 1);
+    };
+  meshes.forEach((m) => {
+    const P = new Float32Array(m.V.length * 3);
+    let mn = [1 / 0, 1 / 0, 1 / 0], mx = [-1 / 0, -1 / 0, -1 / 0];
+    m.V.forEach((p, i) => {
+      const q = [p[0] - o[0], p[2], -(p[1] - o[1])];
+      q.forEach((v, k) => ((P[3 * i + k] = v), v < mn[k] && (mn[k] = v), v > mx[k] && (mx[k] = v)));
+    });
+    acc.push({ bufferView: push(P, 34962), componentType: 5126, count: m.V.length, type: "VEC3", min: mn, max: mx });
+    const pa = acc.length - 1;
+    let ta = null;
+    if (m.uv) {
+      const T = new Float32Array(m.uv.length * 2);
+      m.uv.forEach((t, i) => ((T[2 * i] = t[0]), (T[2 * i + 1] = 1 - t[1])));
+      acc.push({ bufferView: push(T, 34962), componentType: 5126, count: m.uv.length, type: "VEC2" });
+      ta = acc.length - 1;
+    }
+    const parts = m.wallF && m.wallF < m.F.length ? [[m.F.slice(0, m.wallF).concat(m.F.slice(m.roofEnd || m.F.length)), m.kind], [m.F.slice(m.wallF, m.roofEnd || m.F.length), "hus" === m.kind ? "husTak" : "tak"]] : [[m.F, m.kind]],
+      prims = [];
+    parts.forEach(([F, k]) => {
+      if (!F.length) return;
+      // glTF: mot klokka sett utenfra. Speiling (y → -z) bevarer rotasjonsretningen.
+      const I = new Uint32Array(F.length * 3);
+      F.forEach((f, i) => ((I[3 * i] = f[0]), (I[3 * i + 1] = f[1]), (I[3 * i + 2] = f[2])));
+      acc.push({ bufferView: push(I, 34963), componentType: 5125, count: I.length, type: "SCALAR" });
+      prims.push({ attributes: { POSITION: pa, ...(null !== ta ? { TEXCOORD_0: ta } : {}) }, indices: acc.length - 1, material: mat(k) });
+    });
+    gm.push({ name: m.name, primitives: prims });
+    nodes.push({ name: m.name, mesh: gm.length - 1 });
+  });
+  const J = { asset: { version: "2.0", generator: "Vårdal Arkitekter – Mulighetsstudie" }, scene: 0, scenes: [{ name: "Modell", nodes: nodes.map((_, i) => i) }], nodes, meshes: gm, materials: mats, accessors: acc, bufferViews: views };
+  if (jpg) {
+    const iv = push(jpg);
+    J.images = [{ bufferView: iv, mimeType: "image/jpeg", name: "flyfoto" }];
+    J.textures = [{ source: 0, sampler: 0 }];
+    J.samplers = [{ magFilter: 9729, minFilter: 9987 }];
+  }
+  J.buffers = [{ byteLength: off }];
+  J.extras = { origoE: o[0], origoN: o[1], crs: "EPSG:258" + X.zone, hoyde: "NN2000" };
+  let js = new TextEncoder().encode(JSON.stringify(J));
+  const jp = (4 - (js.length % 4)) % 4, jsP = new Uint8Array(js.length + jp).fill(32);
+  jsP.set(js);
+  const total = 12 + 8 + jsP.length + 8 + off, out = new Uint8Array(total), dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, !0);
+  dv.setUint32(4, 2, !0);
+  dv.setUint32(8, total, !0);
+  dv.setUint32(12, jsP.length, !0);
+  dv.setUint32(16, 0x4e4f534a, !0);
+  out.set(jsP, 20);
+  let p = 20 + jsP.length;
+  dv.setUint32(p, off, !0);
+  dv.setUint32(p + 4, 0x004e4942, !0);
+  p += 8;
+  bins.forEach((b) => (out.set(b, p), (p += b.length)));
+  return out;
+}
+// kartbilder i valgt koordinatsystem
+async function xpWMS(base, layers, X, N, M, fmt, bg) {
+  const u = base + "?" + new URLSearchParams({ SERVICE: "WMS", VERSION: "1.3.0", REQUEST: "GetMap", LAYERS: layers, STYLES: "", CRS: X.epsg, BBOX: X.bb.join(","), WIDTH: N, HEIGHT: M, FORMAT: fmt || "image/png", TRANSPARENT: bg ? "true" : "false" }),
+    bin = await NET.get(u, { type: "bin", timeout: 90 });
+  if (!bin || bin.length < 2000 || 60 === bin[0]) throw new Error("WMS svarte ikke");
+  const im = await createImageBitmap(new Blob([bin])), c = document.createElement("canvas");
+  c.width = N;
+  c.height = M;
+  const x = c.getContext("2d");
+  bg && ((x.fillStyle = bg), x.fillRect(0, 0, N, M));
+  x.drawImage(im, 0, 0, N, M);
+  return c;
+}
+async function xpEsri(X, N, M) {
+  // reserve: Esri-flyfoto omprojisert piksel for piksel
+  const ll = X.inv([(X.bb[0] + X.bb[2]) / 2, (X.bb[1] + X.bb[3]) / 2]),
+    z = Math.max(12, Math.min(18, Math.round(Math.log2((156543.03 * Math.cos((ll[1] * Math.PI) / 180)) / (X.w / N))))),
+    S = 256 * 2 ** z,
+    mp = (q) => [((q[0] + 180) / 360) * S, ((1 - Math.log(Math.tan((q[1] * Math.PI) / 180) + 1 / Math.cos((q[1] * Math.PI) / 180)) / Math.PI) / 2) * S],
+    cs = [[X.bb[0], X.bb[1]], [X.bb[2], X.bb[1]], [X.bb[0], X.bb[3]], [X.bb[2], X.bb[3]]].map((p) => mp(X.inv(p))),
+    tx0 = Math.floor(Math.min(...cs.map((c) => c[0])) / 256), tx1 = Math.floor(Math.max(...cs.map((c) => c[0])) / 256),
+    ty0 = Math.floor(Math.min(...cs.map((c) => c[1])) / 256), ty1 = Math.floor(Math.max(...cs.map((c) => c[1])) / 256);
+  if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 200) throw new Error("for mange fliser");
+  const mos = document.createElement("canvas");
+  mos.width = 256 * (tx1 - tx0 + 1);
+  mos.height = 256 * (ty1 - ty0 + 1);
+  const mc = mos.getContext("2d"), jobs = [];
+  for (let y = ty0; y <= ty1; y++) for (let x = tx0; x <= tx1; x++) jobs.push(() => loadImg(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`).then((im) => mc.drawImage(im, 256 * (x - tx0), 256 * (y - ty0))).catch(() => {}));
+  for (let i = 0; i < jobs.length; i += 10) await Promise.all(jobs.slice(i, i + 10).map((f) => f()));
+  const src = mc.getImageData(0, 0, mos.width, mos.height).data, Wm = mos.width, Hm = mos.height, out = document.createElement("canvas");
+  out.width = N;
+  out.height = M;
+  const oc = out.getContext("2d"), od = oc.createImageData(N, M), q = 16;
+  for (let py = 0; py < M; py += q)
+    for (let px = 0; px < N; px += q) {
+      const c00 = mp(X.inv([X.bb[0] + (px / N) * X.w, X.bb[3] - (py / M) * X.h])), c11 = mp(X.inv([X.bb[0] + ((px + q) / N) * X.w, X.bb[3] - ((py + q) / M) * X.h]));
+      for (let j = py; j < Math.min(M, py + q); j++)
+        for (let i = px; i < Math.min(N, px + q); i++) {
+          const fx = (i - px) / q, fy = (j - py) / q,
+            sx = Math.max(0, Math.min(Wm - 1, (c00[0] + fx * (c11[0] - c00[0]) - 256 * tx0) | 0)),
+            sy = Math.max(0, Math.min(Hm - 1, (c00[1] + fy * (c11[1] - c00[1]) - 256 * ty0) | 0)),
+            si = 4 * (sy * Wm + sx), oi = 4 * (j * N + i);
+          od.data[oi] = src[si];
+          od.data[oi + 1] = src[si + 1];
+          od.data[oi + 2] = src[si + 2];
+          od.data[oi + 3] = 255;
+        }
+    }
+  oc.putImageData(od, 0, 0);
+  return out;
+}
+const xpBlob = (c, t, q) => new Promise((ok) => c.toBlob((b) => b.arrayBuffer().then((a) => ok(new Uint8Array(a))), t, q));
+function xpWorld(X, N, M) {
+  const rx = X.w / N, ry = X.h / M;
+  return [rx, 0, 0, -ry, X.bb[0] - X.org[0] + rx / 2, X.bb[3] - X.org[1] - ry / 2].map((v) => v.toFixed(6)).join("\r\n") + "\r\n";
+}
+// ---- ZIP (deflate der nettleseren kan, ellers lagret)
+const XP_CRC = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function xpCrc(b) {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) c = XP_CRC[(c ^ b[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+async function xpDeflate(b) {
+  if (!window.CompressionStream) return null;
+  try {
+    const s = new Blob([b]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  } catch (e) {
+    return null;
+  }
+}
+async function xpZip(files) {
+  const parts = [], cen = [], enc = new TextEncoder();
+  let off = 0;
+  const d = new Date(), dt = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 65535, dd = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 65535;
+  for (const f of files) {
+    const data = "string" == typeof f.data ? enc.encode(f.data) : f.data,
+      name = enc.encode(f.name),
+      crc = xpCrc(data),
+      z = /\.(jpg|png|glb)$/i.test(f.name) ? null : await xpDeflate(data),
+      body = z && z.length < data.length ? z : data,
+      meth = body === data ? 0 : 8,
+      h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, !0); h.setUint16(4, 20, !0); h.setUint16(6, 0x0800, !0); h.setUint16(8, meth, !0); h.setUint16(10, dt, !0); h.setUint16(12, dd, !0);
+    h.setUint32(14, crc, !0); h.setUint32(18, body.length, !0); h.setUint32(22, data.length, !0); h.setUint16(26, name.length, !0); h.setUint16(28, 0, !0);
+    parts.push(new Uint8Array(h.buffer), name, body);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, !0); c.setUint16(4, 20, !0); c.setUint16(6, 20, !0); c.setUint16(8, 0x0800, !0); c.setUint16(10, meth, !0); c.setUint16(12, dt, !0); c.setUint16(14, dd, !0);
+    c.setUint32(16, crc, !0); c.setUint32(20, body.length, !0); c.setUint32(24, data.length, !0); c.setUint16(28, name.length, !0); c.setUint32(42, off, !0);
+    cen.push(new Uint8Array(c.buffer), name);
+    off += 30 + name.length + body.length;
+  }
+  const cs = cen.reduce((s, b) => s + b.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, !0); e.setUint16(8, files.length, !0); e.setUint16(10, files.length, !0); e.setUint32(12, cs, !0); e.setUint32(16, off, !0);
+  return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], { type: "application/zip" });
+}
+// ---- hovedløp
+async function xpBuild(o, prog) {
+  const X = xpCtx(o), f = XP_PRE[o.pre].f, files = [], P = (t) => prog && prog(t),
+    nm = (D.p.adresse || "gnr " + D.p.gnr + "-" + D.p.bnr).replace(/[\\/:*?"<>|]/g, "-"),
+    meta = { title: nm, site: nm + " (" + (D.p.kommunenavn || "") + " " + D.p.gnr + "/" + D.p.bnr + ")", desc: "Gnr " + D.p.gnr + " bnr " + D.p.bnr, file: nm + ".ifc" };
+  P("Henter terreng og overflate fra høydedata.no …");
+  const G = await xpGrid(X);
+  P("Henter bygg fra kommunens kartgrunnlag (FKB) og lager tak fra laserdata …");
+  const B = await xpBuildings(X, G, o), H = o.study ? xpHouses(X, G) : [];
+  P("Finner trær i laserdata og lager høydekurver …");
+  const T = o.trees ? xpTrees(X, G, B.list.concat(H)) : [],
+    terr = xpTerrain(G),
+    meshes = [terr, ...B.list, ...H];
+  terr.desc = "Terrengmodell (DTM) fra høydedata.no, " + G.res + " m rutenett, NN2000";
+  T.length && meshes.push({ ...xpTreeMesh(T), desc: T.length + " trær funnet i laserdata (DOM–DTM)" });
+  const C1 = xpContours(G, 1), SP = xpSpots(X, G, H), L2 = xp2D(X, o, B.riv);
+  // 2D-tegning
+  const ents = [];
+  L2.forEach((l) => ents.push({ k: "line", layer: l.layer, pts: l.pts, closed: l.closed }));
+  C1.forEach((c) => {
+    ents.push({ k: "line", layer: c.idx ? "KOTE_5M" : "KOTE_1M", pts: c.pts, closed: c.closed, z: c.z });
+    if (c.idx && c.pts.length > 6) {
+      const i = c.pts.length >> 1, a = c.pts[i - 1], b = c.pts[i + 1];
+      let r = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+      (r > 90 || r < -90) && (r += 180);
+      ents.push({ k: "text", layer: "KOTE_TEKST", p: c.pts[i], z: c.z, h: 0.9, s: String(Math.round(c.z)), rot: r });
+    }
+  });
+  SP.forEach((s) => {
+    ents.push({ k: "point", layer: "KVOTER", p: [s.E, s.N, s.z] });
+    ents.push({ k: "text", layer: "KVOTER", p: [s.E + 0.4, s.N + 0.3], z: s.z, h: 0.7, s: (s.pre || "+") + s.z.toFixed(2) });
+  });
+  for (let x = Math.ceil(X.bb[0] / 100) * 100; x <= X.bb[2]; x += 100) ents.push({ k: "line", layer: "RUTENETT_100M", pts: [[x, X.bb[1]], [x, X.bb[3]]] });
+  for (let y = Math.ceil(X.bb[1] / 100) * 100; y <= X.bb[3]; y += 100) ents.push({ k: "line", layer: "RUTENETT_100M", pts: [[X.bb[0], y], [X.bb[2], y]] });
+  const base = nm + "/";
+  let jpg = null, ortoKilde = "";
+  if (f.includes("img") || f.includes("obj") || f.includes("glb")) {
+    P("Henter flyfoto og basiskart …");
+    const N = Math.min(3000, Math.round(X.w / 0.25)), M = Math.round((N * X.h) / X.w);
+    // Norge i bilder krever avtale; samme flyfoto som 3D-visningen (Esri), omprojisert til valgt UTM-sone
+    let ort = null;
+    try {
+      ort = await xpEsri(X, N, M);
+      ortoKilde = "Esri World Imagery";
+    } catch (e2) {}
+    if (ort) {
+      jpg = await xpBlob(ort, "image/jpeg", 0.88);
+      files.push({ name: base + "kart/flyfoto.jpg", data: jpg }, { name: base + "kart/flyfoto.jgw", data: xpWorld(X, N, M) });
+    }
+    if (f.includes("img")) {
+      const N2 = Math.min(4000, Math.round(X.w / 0.1)), M2 = Math.round((N2 * X.h) / X.w);
+      try {
+        const k = await xpWMS(FKB_WMS, "fkb", X, N2, M2, "image/png", "#ffffff");
+        files.push({ name: base + "kart/basiskart_fkb.png", data: await xpBlob(k, "image/png") }, { name: base + "kart/basiskart_fkb.pgw", data: xpWorld(X, N2, M2) });
+      } catch (e) {}
+    }
+  }
+  P("Skriver filer …");
+  await sleep(30);
+  if (f.includes("ifc")) files.push({ name: base + nm + ".ifc", data: xpIFC(X, meshes, meta) });
+  if (f.includes("dxf2")) files.push({ name: base + nm + " 2D-kart.dxf", data: xpDXF(X, ents) });
+  if (f.includes("dxf3")) {
+    const e3 = [];
+    meshes.forEach((m) => {
+      const lay = "terrain" === m.kind ? "TERRENG" : "tre" === m.kind ? "TRAER" : "hus" === m.kind || "garasje" === m.kind ? "HUSFORSLAG_3D" : "BYGG_3D";
+      m.F.forEach((q, i) => e3.push({ k: "face", layer: m.wallF && i >= m.wallF && i < (m.roofEnd || m.F.length) && "BYGG_3D" === lay ? "TAK_3D" : lay, v: q.map((k) => m.V[k]) }));
+    });
+    files.push({ name: base + nm + " 3D-modell.dxf", data: xpDXF(X, e3) });
+  }
+  if (f.includes("obj")) {
+    const r = xpOBJ(X, meshes, !!jpg);
+    files.push({ name: base + "obj/modell.obj", data: r.obj }, { name: base + "obj/modell.mtl", data: r.mtl });
+    jpg && files.push({ name: base + "obj/flyfoto.jpg", data: jpg });
+  }
+  if (f.includes("glb")) files.push({ name: base + nm + ".glb", data: xpGLB(X, meshes, jpg) });
+  if (f.includes("xyz")) {
+    const r = [];
+    for (let j = 0; j < G.H; j++) for (let i = 0; i < G.W; i++) r.push(`${(G.x0 + (i + 0.5) * G.res).toFixed(2)} ${(G.y1 - (j + 0.5) * G.res).toFixed(2)} ${G.z[j * G.W + i].toFixed(2)}`);
+    files.push({ name: base + "terreng_" + G.res + "m_EPSG258" + X.zone + ".xyz", data: r.join("\n") + "\n" });
+  }
+  const zs = [];
+  SP.forEach((s) => zs.push(s.z));
+  files.push({ name: base + "LES MEG.txt", data: xpReadme(X, G, o, { nB: B.list.length, nH: H.length, nT: T.length, nC: C1.length, ortoKilde, files: files.map((q) => q.name.slice(base.length)) }) });
+  P("Pakker zip …");
+  return { blob: await xpZip(files), name: nm + " – 3D-modell.zip", X, G, stats: { nB: B.list.length, nT: T.length, nH: H.length } };
+}
+function xpReadme(X, G, o, s) {
+  const lok = o.local;
+  return [
+    "MULIGHETSSTUDIE – 3D-MODELL OG KART",
+    "Vårdal Arkitekter · laget " + new Date().toLocaleString("nb-NO"),
+    "",
+    "Eiendom:  " + (D.p.adresse || "") + "  (" + (D.p.kommunenavn || "") + ", gnr " + D.p.gnr + " bnr " + D.p.bnr + ")",
+    "Område:   " + X.w + " × " + X.h + " m  (" + ("all" === o.pad ? "hele 3D-utsnittet" : "tomta + " + o.pad + " m rundt") + ")",
+    "",
+    "KOORDINATER",
+    "  Koordinatsystem: EUREF89 / UTM sone " + X.zone + "N (EPSG:258" + X.zone + ")",
+    "  Høyder:          NN2000, i meter over havet (ekte høyder i alle filer)",
+    lok
+      ? "  Nullpunkt:       LOKALT – modellens 0,0 er Ø " + X.org[0] + "  N " + X.org[1] + " (100 m-rute i sørvest, som Norkart/e-Torg)"
+      : "  Nullpunkt:       Ekte UTM-koordinater (GLB bruker likevel lokalt nullpunkt Ø " + X.org[0] + " N " + X.org[1] + ")",
+    "  Ekte koordinat = modellkoordinat + (" + X.org[0] + ", " + X.org[1] + ")",
+    "  Område i UTM:    Ø " + X.bb[0] + "–" + X.bb[2] + "   N " + X.bb[1] + "–" + X.bb[3],
+    "",
+    "INNHOLD",
+    "  Terreng:  høydedata.no (DTM, laser), " + G.res + " m rutenett",
+    "  Bygg:     " + s.nB + " bygg. Omriss fra FKB (kommunens kartgrunnlag), tak formet etter laserdata (DOM)",
+    "  Trær:     " + s.nT + " trær funnet i laserdata (forenklet form, høyde og kronebredde fra laser)",
+    "  Kurver:   " + s.nC + " høydekurver, 1 m (lag KOTE_1M) og 5 m (KOTE_5M) beregnet fra terrengmodellen",
+    "  Kvoter:   tomtehjørner, rutenett på tomta, høyeste og laveste punkt (lag KVOTER, punkt med z-verdi)",
+    s.nH ? "  Studie:   " + s.nH + " husforslag/garasjer fra mulighetsstudien (lag HUSFORSLAG / HUSFORSLAG_3D)" : "",
+    s.ortoKilde ? "  Flyfoto:  " + s.ortoKilde : "",
+    "",
+    "FILER",
+    ...s.files.map((f) => "  " + f),
+    "",
+    "SLIK BRUKER DU DET",
+    "  Archicad:  Slå sammen (Merge) IFC-filen inn i prosjektet. Terrenget kommer som ett objekt, hvert bygg som eget objekt.",
+    "             Modellen ligger rundt prosjektnullpunktet når lokalt nullpunkt er valgt. IFC-filen har georeferanse",
+    "             (IfcMapConversion), så Archicad kan plassere målepunktet (Survey Point) riktig.",
+    "             2D-kartet (DXF) er i millimeter med samme nullpunkt – plasser det i 0,0.",
+    "  AutoCAD:   DXF-filene er i millimeter. 2D-kartet har lag for tomt, naboer, bygg, kurver og kvoter.",
+    "  SketchUp/Blender/Rhino: åpne GLB eller OBJ (meter, Y opp). Flyfotoet ligger som tekstur på terrenget.",
+    "  Kartbilder: .jgw/.pgw er world-filer i samme koordinater som modellen (bildet dekker hele området).",
+    "",
+    "MERK",
+    "  Terreng og tak er målt med laser og kan avvike noen desimeter. Bygg som er revet eller nye etter",
+    "  laserskanningen får standardhøyde. Kontroller mot oppmåling før prosjektering.",
+    "",
+    "KILDER: høydedata.no (Kartverket) · FKB/Geonorge · Matrikkelen · " + (s.ortoKilde || "flyfoto") + " · Mulighetsstudie",
+  ]
+    .filter((l) => "" !== l || !0)
+    .join("\r\n");
+}
+// ---- dialog
+function xpSize(o) {
+  try {
+    const X = xpCtx(o);
+    return X.w + " × " + X.h + " m";
+  } catch (e) {
+    return "";
+  }
+}
+function openXP() {
+  if (!D || !D.plot) return;
+  const o = xpOpt(), has = !!(D.lots || D.prop);
+  let w = $("#xpw");
+  if (!w) {
+    const st = document.createElement("style");
+    st.textContent =
+      ".xpw{position:fixed;inset:0;z-index:1200;background:rgba(20,24,22,.42);display:flex;align-items:center;justify-content:center;padding:16px}.xpd{background:#fff;border-radius:16px;width:min(560px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.25);padding:22px 24px}.xpd h3{margin:0;font-size:20px;font-weight:600}.xpd .sub{color:var(--muted);font-size:13.5px;margin:4px 0 16px}.xpd .row{margin:14px 0}.xpd .lb{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}.xpd .seg{flex-wrap:wrap}.xpd .seg button{padding:7px 12px;font-size:13.5px}.xpp{display:grid;grid-template-columns:1fr 1fr;gap:8px}.xpp button{text-align:left;border:1px solid var(--line2);background:#fff;border-radius:10px;padding:10px 12px;font-size:13px;color:var(--muted);line-height:1.35}.xpp button b{display:block;color:var(--ink);font-size:14.5px;margin-bottom:2px}.xpp button.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset;background:var(--accs,#eef5f0)}.xpd .cks{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13.5px}.xpd .note2{font-size:12.5px;color:var(--muted);margin-top:6px}.xpd .ft{display:flex;gap:10px;align-items:center;margin-top:18px}.xpd .ft .sp{flex:1}.xpd .prog{font-size:13px;color:var(--ink);min-height:18px}.xpd .prog.err{color:var(--red)}@media (max-width:520px){.xpp{grid-template-columns:1fr}}";
+    document.head.appendChild(st);
+    w = document.createElement("div");
+    w.id = "xpw";
+    w.className = "xpw";
+    document.body.appendChild(w);
+    w.addEventListener("click", (e) => e.target === w && !w._busy && (w.hidden = !0));
+  }
+  const pads = [[25, "+25 m"], [50, "+50 m"], [100, "+100 m"], [200, "+200 m"], ["all", "Hele 3D-visningen"]];
+  w.innerHTML = `<div class="xpd" role="dialog" aria-label="Last ned 3D-modell"><h3>Last ned 3D-modell</h3><p class="sub">Terreng fra høydedata.no, bygg med tak fra laserdata, trær, høydekurver, kvoter og kart – klar for tegneprogrammet.</p>
+  <div class="row"><span class="lb">Område rundt tomta</span><div class="seg" id="xpPad">${pads.map((p) => `<button data-v="${p[0]}" class="${String(o.pad) === String(p[0]) ? "on" : ""}">${p[1]}</button>`).join("")}</div><div class="note2" id="xpSz">${xpSize(o)}</div></div>
+  <div class="row"><span class="lb">Skal brukes i</span><div class="xpp" id="xpPre">${Object.entries(XP_PRE).map(([k, p]) => `<button data-v="${k}" class="${o.pre === k ? "on" : ""}"><b>${p.t}</b>${p.s}</button>`).join("")}</div></div>
+  <div class="row"><span class="lb">Ta med</span><div class="cks"><label class="ck"><input type="checkbox" id="xpTr" ${o.trees ? "checked" : ""}> Trær</label>${has ? `<label class="ck"><input type="checkbox" id="xpSt" ${o.study ? "checked" : ""}> Mulighetsstudien (tomter og hus)</label>` : ""}</div></div>
+  <div class="row"><span class="lb">Koordinater</span><div class="seg" id="xpLoc"><button data-v="1" class="${o.local ? "on" : ""}">Lokalt nullpunkt</button><button data-v="0" class="${o.local ? "" : "on"}">Ekte UTM</button></div> <select id="xpZ" style="margin-left:8px;font:inherit;font-size:13px;border:1px solid var(--line2);border-radius:7px;padding:5px 6px">${[32, 33, 35].map((z) => `<option value="${z}" ${o.zone === z ? "selected" : ""}>UTM ${z}</option>`).join("")}</select>
+  <div class="note2">Lokalt nullpunkt er anbefalt for Archicad (som Norkart): små tall, ingen presisjonsproblemer. Høyder er alltid NN2000.</div></div>
+  <div class="ft"><span class="prog" id="xpPg"></span><span class="sp"></span><button class="btn" id="xpX">Avbryt</button><button class="btn dark" id="xpGo">Last ned .zip</button></div></div>`;
+  w.hidden = !1;
+  const seg = (id, fn) => w.querySelectorAll("#" + id + " button").forEach((b) => (b.onclick = () => { w.querySelectorAll("#" + id + " button").forEach((x) => x.classList.toggle("on", x === b)); fn(b.dataset.v); $("#xpSz").textContent = xpSize(o); }));
+  seg("xpPad", (v) => (o.pad = "all" === v ? "all" : +v));
+  seg("xpPre", (v) => (o.pre = v));
+  seg("xpLoc", (v) => (o.local = "1" === v));
+  $("#xpZ").onchange = (e) => ((o.zone = +e.target.value), ($("#xpSz").textContent = xpSize(o)));
+  $("#xpTr").onchange = (e) => (o.trees = e.target.checked);
+  $("#xpSt") && ($("#xpSt").onchange = (e) => (o.study = e.target.checked));
+  o.study = o.study && has;
+  $("#xpX").onclick = () => !w._busy && (w.hidden = !0);
+  $("#xpGo").onclick = async () => {
+    if (w._busy) return;
+    w._busy = !0;
+    const pg = $("#xpPg"), go = $("#xpGo");
+    go.disabled = !0;
+    pg.className = "prog";
+    try {
+      const r = await xpBuild(o, (t) => (pg.textContent = t));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(r.blob);
+      a.download = r.name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => (URL.revokeObjectURL(a.href), a.remove()), 4e3);
+      pg.textContent = `Lastet ned: ${r.stats.nB} bygg, ${r.stats.nT} trær${r.stats.nH ? ", " + r.stats.nH + " husforslag" : ""} (${(r.blob.size / 1048576).toFixed(1)} MB)`;
+      D._xpLast = r;
+    } catch (e) {
+      pg.className = "prog err";
+      pg.textContent = "Klarte ikke å lage modellen: " + e.message;
+    }
+    go.disabled = !1;
+    w._busy = !1;
+  };
+}
+document.addEventListener("click", (e) => e.target.closest && e.target.closest("[data-xp]") && openXP());
+
 let R3 = null;
 function init3D() {
   const e = $("#three");
