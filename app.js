@@ -3825,6 +3825,13 @@ function wireMap(e) {
       return;
     }
     if (!D.roadMode && TFW.open && 0 === ev.button) {
+      const rpk = tg && tg.closest("[data-rpick]");
+      if (rpk && !(tg && tg.closest("[data-rv]"))) {
+        const i = +rpk.getAttribute("data-rpick");
+        D.roadPick !== i && ((D.roadPick = i), (D.cutSel = null), drawRoads(), drawLots());
+        t = { pick: !0, moved: !1, x: ev.clientX, y: ev.clientY, vb: VB.slice() };
+        return;
+      }
       const rv = tg && tg.closest("[data-rv]");
       if (rv) {
         ev.preventDefault();
@@ -3935,10 +3942,13 @@ function wireMap(e) {
       else ((D.roadSel = null != st.hit ? st.hit : null), drawRoads(), renderRoadBar());
       return;
     }
-    if (st.ed) return void (st.ed.moved || "cut" === st.ed.mode ? editUp(st.ed) : 0);
+    if (st.ed) return void (st.ed.moved ? editUp(st.ed) : 0);
+    if (st.pick) return;
     if (!st.moved && !cancel) {
       const el = document.elementFromPoint(ev.clientX, ev.clientY),
         hit = el && el.closest("[data-i]");
+      // klikk et annet sted: skjul symbolene igjen
+      (null != D.cutSel || null != D.roadPick) && ((D.cutSel = null), (D.roadPick = null), drawLots(), drawRoads());
       D.sel && ((D.sel = null), drawSel());
       info(hit ? hit.getAttribute("data-i") : null, ev);
     }
@@ -5874,6 +5884,7 @@ function renderLotSec() {
   el.querySelectorAll("[data-main]").forEach((b) => (b.onclick = () => ((D.lotMain = +b.dataset.main), (D.tfSel = -1), makeLots(!1), tfRefresh())));
   el.querySelectorAll("[data-lek]").forEach((b) => (b.onclick = () => ((D.lekK = "auto" === b.dataset.lek ? null : +b.dataset.lek), (D.tfSel = -1), makeLots(!1), tfRefresh())));
 }
+let _lotT = 0;
 function lotsChanged(full) {
   drawLots();
   renderLotSide();
@@ -6958,8 +6969,9 @@ function roadsSVG() {
       D.roadSel === i &&
         r.pts.forEach((p, j) => (d += `<circle data-rv="${i},${j}" cx="${p[0]}" cy="${-p[1]}" r="${1.15 * h}" fill="#fff" stroke="#0b63ce" stroke-width="${0.3 * h}" style="cursor:move"/>`));
     } else if (TFW.open && D.lots) {
-      // i Testfit: dra veipunktene direkte – tomtene legges på nytt
-      r.pts.forEach((p, j) => {
+      // i Testfit: trykk på veien for å få fram punktene, dra dem – tomtene legges på nytt
+      d += `<path d="${ln}" fill="none" stroke="${D.roadPick === i ? "#2f7a4f" : "transparent"}" stroke-opacity=".3" stroke-width="${Math.max(r.w, 2.6 * h)}" stroke-linecap="round" stroke-linejoin="round" data-rpick="${i}" style="cursor:pointer"><title>Trykk for å endre veien</title></path>`;
+      D.roadPick === i && r.pts.forEach((p, j) => {
         const dup = rs.some((q, k) => k < i && q.pts.some((x) => Math.hypot(x[0] - p[0], x[1] - p[1]) < 0.3));
         dup || (d += `<circle data-rv="${i},${j}" class="rvh" cx="${p[0]}" cy="${-p[1]}" r="${0.95 * h}" fill="#fff" stroke="#2f7a4f" stroke-width="${0.28 * h}"><title>Dra for å flytte veien – tomtene følger etter</title></circle>`);
       });
@@ -7109,6 +7121,8 @@ function cutHandlesSVG(o) {
       rot = (p, end) =>
         `<g data-cut="${k}" data-ce="${end}" class="hnd" style="cursor:alias"><circle cx="${p[0]}" cy="${-p[1]}" r="${1.35 * o}" fill="#fff" stroke="#16181a" stroke-width="${0.28 * o}"/><path d="M${p[0] - 0.7 * o} ${-p[1]}a${0.7 * o} ${0.7 * o} 0 1 1 ${0.7 * o} ${0.7 * o}" fill="none" stroke="#16181a" stroke-width="${0.22 * o}"/><title>Dra for å rotere delelinjen</title></g>`,
       ar = (s) => [g.M[0] + g.n[0] * s, g.M[1] + g.n[1] * s];
+    // bare en usynlig klikkflate til linjen er valgt – symbolene kommer når man trykker på grensen
+    if (D.cutSel !== k) return void (d += `<line data-cut="${k}" data-ce="m" x1="${g.A[0]}" y1="${-g.A[1]}" x2="${g.B[0]}" y2="${-g.B[1]}" stroke="transparent" stroke-width="${3 * o}" style="cursor:pointer"><title>Trykk for å flytte eller rotere delelinjen</title></line>`);
     d += `<g data-cut="${k}" data-ce="m" class="hnd" style="cursor:move"><line x1="${g.A[0]}" y1="${-g.A[1]}" x2="${g.B[0]}" y2="${-g.B[1]}" stroke="transparent" stroke-width="${3 * o}"/><line x1="${g.A[0]}" y1="${-g.A[1]}" x2="${g.B[0]}" y2="${-g.B[1]}" stroke="#16181a" stroke-width="${0.32 * o}" stroke-dasharray="${1.2 * o} ${0.6 * o}"/><circle cx="${g.M[0]}" cy="${-g.M[1]}" r="${1.6 * o}" fill="#16181a"/><path d="M${sv(ar(-1.05 * o))}L${sv(ar(1.05 * o))}" stroke="#fff" stroke-width="${0.3 * o}"/><path d="M${sv(ar(-1.05 * o))}l${(0.45 * o * (g.n[0] + g.v[0])).toFixed(2)} ${(-0.45 * o * (g.n[1] + g.v[1])).toFixed(2)}M${sv(ar(-1.05 * o))}l${(0.45 * o * (g.n[0] - g.v[0])).toFixed(2)} ${(-0.45 * o * (g.n[1] - g.v[1])).toFixed(2)}M${sv(ar(1.05 * o))}l${(-0.45 * o * (g.n[0] + g.v[0])).toFixed(2)} ${(0.45 * o * (g.n[1] + g.v[1])).toFixed(2)}M${sv(ar(1.05 * o))}l${(-0.45 * o * (g.n[0] - g.v[0])).toFixed(2)} ${(0.45 * o * (g.n[1] - g.v[1])).toFixed(2)}" stroke="#fff" stroke-width="${0.25 * o}" fill="none"/><title>Dra for å flytte delelinjen</title></g>`;
     d += rot(g.A, "a") + rot(g.B, "b");
   });
@@ -7297,7 +7311,7 @@ function mapHint() {
   const on = D.lots || (D.showHouse && D.prop);
   h.style.display = on ? "" : "none";
   on &&
-    ((h.innerHTML = `${D.lots && D.lotCuts && D.lotCuts.length ? '<span><i class="k1"></i>Dra for å flytte delelinje</span><span><i class="k2">↻</i>Dra endene for å rotere</span>' : ""}${myRoads().length && D.lots ? '<span><i class="k2"></i>Dra punktene på veien</span>' : ""}<span><i class="k3"></i>Klikk et hus – dra for å flytte og strekke</span><button id="edUndo" ${_edU.length ? "" : "disabled"}>↶ Angre</button>`),
+    ((h.innerHTML = `${D.lots && ((D.lotCuts && D.lotCuts.length) || myRoads().length) ? '<span><i class="k1"></i>Trykk en grense eller vei for å endre den</span>' : ""}<span><i class="k3"></i>Klikk et hus – dra for å flytte og strekke</span><button id="edUndo" ${_edU.length ? "" : "disabled"}>↶ Angre</button>`),
     ($("#edUndo").onclick = edUndo));
 }
 function editDown(ev) {
@@ -7318,6 +7332,7 @@ function editDown0(ev) {
   }
   if (cut) {
     const k = +cut.getAttribute("data-cut");
+    D.cutSel !== k && ((D.cutSel = k), (D.roadPick = null), drawLots(), drawRoads());
     return { mode: "cut", k, end: cut.getAttribute("data-ce"), c0: { ...D.lotCuts[k], p: D.lotCuts[k].p.slice() }, m0: m };
   }
   if (hs) {
