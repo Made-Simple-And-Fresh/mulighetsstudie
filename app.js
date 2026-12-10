@@ -2097,6 +2097,261 @@ function useFKB(polys) {
 
 // ===== Bygningsvolum med tak fra laserdata (brukes i 3D og nedlasting) =====
 // Vegger fra terrenget til takfoten, tak triangulert fra overflatemodellen (DOM) inne i omrisset.
+// ===== Tak og husformer (LoD2): enkle, rene takformer tilpasset laserdata =====
+// Fremgangsmåte (som i bygningsrekonstruksjon fra laser, «modelldrevet»):
+// 1) hovedretning fra omrisset, 2) del omrisset i rektangulære deler (L-, T-hus),
+// 3) prøv takmodeller per del (flatt, pult, saltak begge veier, valm) mot laserpunktene,
+// 4) taket er laveste av takflatene (plan-skjæring) → skarpe møner, grater og gavler.
+function rfAxis(ring) {
+  // hovedretning: lengdevektet histogram av kantvinkler modulo 90°
+  const h = new Float64Array(90);
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    let a = ((Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI) % 90;
+    a < 0 && (a += 90);
+    for (let d = -3; d <= 3; d++) h[(Math.round(a) + d + 90) % 90] += l * (1 - Math.abs(d) / 4);
+  }
+  let bi = 0;
+  for (let i = 1; i < 90; i++) h[i] > h[bi] && (bi = i);
+  // finjuster: snitt av kantvinkler nær toppen
+  let s = 0, w = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    let a = ((Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI) % 90;
+    a < 0 && (a += 90);
+    let d = a - bi;
+    d > 45 && (d -= 90);
+    d < -45 && (d += 90);
+    Math.abs(d) < 4 && ((s += d * l), (w += l));
+  }
+  return ((bi + (w ? s / w : 0)) * Math.PI) / 180;
+}
+// klipp polygon (ring uten gjentatt endepunkt) mot halvplanet f(p) <= 0, f lineær
+function rfClip(P, f) {
+  const out = [];
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length], fa = f(a), fb = f(b);
+    fa <= 0 && out.push(a);
+    if ((fa < 0 && fb > 0) || (fa > 0 && fb < 0)) {
+      const t = fa / (fa - fb);
+      out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+    }
+  }
+  // fjern doble punkter
+  return out.filter((p, i) => Math.hypot(p[0] - out[(i + 1) % out.length][0], p[1] - out[(i + 1) % out.length][1]) > 1e-4);
+}
+const rfArea = (P) => {
+  let a = 0;
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i], q = P[(i + 1) % P.length];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return a / 2;
+};
+// del omrisset (rotert så hovedretningen er x) i rektangler
+function rfParts(R) {
+  const xs = R.map((p) => p[0]), ys = R.map((p) => p[1]),
+    x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys),
+    A = Math.abs(rfArea(R)), Ab = (x1 - x0) * (y1 - y0);
+  if (A / Ab > 0.84 || A < 60) return [[x0, y0, x1, y1]];
+  // rutenett fra hjørnenes koordinater (slått sammen innen 0,8 m)
+  const uniq = (v) => {
+      const s = v.slice().sort((a, b) => a - b), o = [s[0]];
+      s.forEach((x) => x - o[o.length - 1] > 0.8 && o.push(x));
+      o[o.length - 1] = s[s.length - 1];
+      return o;
+    },
+    gx = uniq(xs), gy = uniq(ys), nx = gx.length - 1, ny = gy.length - 1;
+  if (nx > 14 || ny > 14) return [[x0, y0, x1, y1]];
+  const cell = [];
+  for (let i = 0; i < nx; i++) {
+    cell.push([]);
+    for (let j = 0; j < ny; j++) cell[i].push(pip([(gx[i] + gx[i + 1]) / 2, (gy[j] + gy[j + 1]) / 2], R.concat([R[0]])) ? 1 : 0);
+  }
+  const parts = [], used = cell.map((c) => c.map(() => 0));
+  for (let it = 0; it < 4; it++) {
+    let best = null;
+    for (let i0 = 0; i0 < nx; i0++)
+      for (let j0 = 0; j0 < ny; j0++)
+        for (let i1 = i0; i1 < nx; i1++)
+          for (let j1 = j0; j1 < ny; j1++) {
+            let ok = !0, fresh = 0;
+            for (let i = i0; i <= i1 && ok; i++)
+              for (let j = j0; j <= j1; j++) {
+                if (!cell[i][j]) { ok = !1; break; }
+                used[i][j] || (fresh += (gx[i + 1] - gx[i]) * (gy[j + 1] - gy[j]));
+              }
+            if (!ok) continue;
+            const w = gx[i1 + 1] - gx[i0], h = gy[j1 + 1] - gy[j0];
+            // smale biter (under 2,5 m) er ikke egne takdeler
+            if (Math.min(w, h) < 2.5) continue;
+            // like mye nytt areal: ta det største rektangelet (fløyene får full lengde og krysser hverandre)
+            const sc = fresh + 0.02 * w * h;
+            (!best || sc > best.sc) && (best = { sc, fresh, i0, j0, i1, j1 });
+          }
+    if (!best || best.fresh < Math.max(10, 0.08 * A)) break;
+    for (let i = best.i0; i <= best.i1; i++) for (let j = best.j0; j <= best.j1; j++) used[i][j] = 1;
+    parts.push([gx[best.i0], gy[best.j0], gx[best.i1 + 1], gy[best.j1 + 1]]);
+  }
+  return parts.length ? parts : [[x0, y0, x1, y1]];
+}
+// takmodeller i rektangelets koordinater (a langs x 0..L, b langs y 0..W): z = e + s·D(a,b)
+const RF_MODELS = {
+  flat: { pl: () => [], D: () => 0 },
+  saltak: { pl: (L, W) => [[0, 1, 0], [0, -1, W]], D: (a, b, L, W) => Math.min(b, W - b) },
+  saltak2: { pl: (L, W) => [[1, 0, 0], [-1, 0, L]], D: (a, b, L, W) => Math.min(a, L - a) },
+  valm: { pl: (L, W) => [[1, 0, 0], [-1, 0, L], [0, 1, 0], [0, -1, W]], D: (a, b, L, W) => Math.min(a, L - a, b, W - b) },
+  pultN: { pl: () => [[0, 1, 0]], D: (a, b) => b },
+  pultS: { pl: (L, W) => [[0, -1, W]], D: (a, b, L, W) => W - b },
+  pultØ: { pl: () => [[1, 0, 0]], D: (a) => a },
+  pultV: { pl: (L) => [[-1, 0, L]], D: (a, b, L) => L - a },
+};
+// minste kvadraters tilpasning av z = e + s·D, med to runder der de verste 15 % (trær, piper) kastes
+function rfFit(pts, D) {
+  let use = pts;
+  let e = 0, s = 0, rms = 1 / 0;
+  for (let it = 0; it < 2; it++) {
+    const n = use.length;
+    if (n < 4) return null;
+    let sd = 0, sz = 0, sdd = 0, sdz = 0;
+    use.forEach((p) => ((sd += p.d), (sz += p.z), (sdd += p.d * p.d), (sdz += p.d * p.z)));
+    const den = n * sdd - sd * sd;
+    s = Math.abs(den) < 1e-9 ? 0 : (n * sdz - sd * sz) / den;
+    e = (sz - s * sd) / n;
+    const r = use.map((p) => Math.abs(p.z - e - s * p.d)).sort((a, b) => a - b);
+    rms = Math.sqrt(r.reduce((t, v) => t + v * v, 0) / r.length);
+    if (it === 0) {
+      const cut = r[Math.floor(0.85 * (r.length - 1))];
+      use = use.filter((p) => Math.abs(p.z - e - s * p.d) <= cut + 1e-6);
+    }
+  }
+  return { e, s, rms };
+}
+// bygg ett lukket volum for en del: polygon P (lokale koordinater), rammen, takmodellen
+function rfSolid(P, fr, mod, e, s, gz, V, Fw, Fr) {
+  const { o, u, v, L, W } = fr,
+    ab = (p) => [(p[0] - o[0]) * u[0] + (p[1] - o[1]) * u[1], (p[0] - o[0]) * v[0] + (p[1] - o[1]) * v[1]],
+    planes = RF_MODELS[mod].pl(L, W),
+    // plan k: D_k(a,b) = c0·a + c1·b + c2 → z = e + s·D_k
+    Dk = (k, p) => {
+      const [a, b] = ab(p), c = planes[k];
+      return c[0] * a + c[1] * b + c[2];
+    },
+    zAt = (p) => (planes.length ? e + s * Math.min(...planes.map((c, k) => Dk(k, p))) : e);
+  // ring med ekstra punkter der takflatene møtes (gavltopper, gratlinjer)
+  let ring = P.slice();
+  for (let k = 0; k < planes.length; k++)
+    for (let m = k + 1; m < planes.length; m++) {
+      const out = [];
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length], fa = Dk(k, a) - Dk(m, a), fb = Dk(k, b) - Dk(m, b);
+        out.push(a);
+        if ((fa < 0 && fb > 0) || (fa > 0 && fb < 0)) {
+          const t = fa / (fa - fb), q = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+          // bare der denne skjæringen faktisk er taket (ikke under et tredje plan)
+          Math.abs(Dk(k, q) - Math.min(...planes.map((c, kk) => Dk(kk, q)))) < 1e-6 && out.push(q);
+        }
+      }
+      ring = out;
+    }
+  const g = ring.map((p) => gz(p[0], p[1])), gmin = Math.min(...g) - 0.3, n = ring.length, b0 = V.length;
+  ring.forEach((p) => V.push([p[0], p[1], gmin]));
+  ring.forEach((p) => V.push([p[0], p[1], zAt(p)]));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    Fw.push([b0 + i, b0 + j, b0 + n + j], [b0 + i, b0 + n + j, b0 + n + i]);
+  }
+  // bunn
+  THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p[0], p[1])), []).forEach((t) => Fw.push([b0 + t[0], b0 + t[2], b0 + t[1]]));
+  // takflater: hver flate er delen av P der dette planet er lavest
+  const regions = planes.length ? planes.map((c, k) => {
+    let R = P.slice();
+    planes.forEach((c2, m) => m !== k && R.length > 2 && (R = rfClip(R, (p) => Dk(k, p) - Dk(m, p))));
+    return R;
+  }) : [P];
+  regions.forEach((R) => {
+    if (R.length < 3 || Math.abs(rfArea(R)) < 0.05) return;
+    const rb = V.length;
+    R.forEach((p) => V.push([p[0], p[1], zAt(p)]));
+    const tri = THREE.ShapeUtils.triangulateShape(R.map((p) => new THREE.Vector2(p[0], p[1])), []);
+    tri.forEach((t) => Fr.push([rb + t[0], rb + t[1], rb + t[2]]));
+  });
+}
+const RF_NAME = { flat: "flatt tak", saltak: "saltak", saltak2: "saltak", valm: "valmtak", pultN: "pulttak", pultS: "pulttak", pultØ: "pulttak", pultV: "pulttak" };
+// hovedfunksjon: ring (lokale koordinater, mot klokka), zG bakke, zS overflate (kan mangle), hDef standardhøyde
+function roofModel(ring, zG, zS, hDef) {
+  const th = rfAxis(ring), c = Math.cos(th), sn = Math.sin(th),
+    cx = ring.reduce((t, p) => t + p[0], 0) / ring.length, cy = ring.reduce((t, p) => t + p[1], 0) / ring.length,
+    rot = (p) => [(p[0] - cx) * c + (p[1] - cy) * sn, -(p[0] - cx) * sn + (p[1] - cy) * c],
+    unrot = (q) => [cx + q[0] * c - q[1] * sn, cy + q[0] * sn + q[1] * c],
+    R = ring.map(rot),
+    parts = rfParts(R),
+    gmin = Math.min(...ring.map((p) => zG(p[0], p[1]))),
+    V = [], Fw = [], Fr = [], info = [];
+  // laserpunkter for hele bygget (0,5 m, minst 0,5 m fra veggen)
+  const all = [];
+  if (zS) {
+    const xs = R.map((p) => p[0]), ys = R.map((p) => p[1]), RR = R.concat([R[0]]);
+    for (let x = Math.min(...xs) + 0.25; x < Math.max(...xs); x += 0.5)
+      for (let y = Math.min(...ys) + 0.25; y < Math.max(...ys); y += 0.5) {
+        if (!pip([x, y], RR)) continue;
+        let dm = 1 / 0;
+        for (let i = 0; i < R.length; i++) dm = Math.min(dm, segDist([x, y], R[i], R[(i + 1) % R.length]));
+        if (dm < 0.5) continue;
+        const w = unrot([x, y]), z = zS(w[0], w[1]), g = zG(w[0], w[1]);
+        // bare punkter som er tak (over 2 m over bakken)
+        z - g > 2 && all.push({ x, y, z });
+      }
+  }
+  // laser dekker for lite av omrisset (revet, nytt, under trær): standardvolum med saltak
+  const Afp = Math.abs(rfArea(R)), cover = (all.length * 0.25) / Math.max(1, Afp);
+  parts.forEach((part) => {
+    const [x0, y0, x1, y1] = part;
+    let L = x1 - x0, W = y1 - y0, o = [x0, y0], swap = !1;
+    // delens polygon: omrisset klippet mot rektangelet (bare for flere deler)
+    let Pp = parts.length > 1 ? rfClip(rfClip(rfClip(rfClip(R, (p) => x0 - p[0]), (p) => p[0] - x1), (p) => y0 - p[1]), (p) => p[1] - y1) : R;
+    if (Pp.length < 3) return;
+    // tilpass på punkter som bare ligger i denne delen (krysset mellom fløyer hører til begge)
+    const inP = (p, q) => p.x >= q[0] && p.x <= q[2] && p.y >= q[1] && p.y <= q[3],
+      own = all.filter((p) => inP(p, [x0, y0, x1, y1])),
+      excl = own.filter((p) => !parts.some((q) => q !== part && inP(p, q))),
+      pts = (excl.length >= 12 ? excl : own).map((p) => ({ a: p.x - x0, b: p.y - y0, z: p.z })),
+      zLo = gmin + 2.2;
+    let best = null;
+    if (cover > 0.25 && pts.length >= 8) {
+      Object.keys(RF_MODELS).forEach((m) => {
+        const Dm = RF_MODELS[m].D, f = rfFit(pts.map((p) => ({ d: Dm(p.a, p.b, L, W), z: p.z })), Dm);
+        if (!f) return;
+        let { e, s, rms } = f;
+        if ("flat" !== m) {
+          // takvinkel mellom ca. 8° og 50°
+          if (s < 0.14 || s > 1.2) return;
+        } else s = 0;
+        // færre flater foretrekkes når forskjellen er liten (saltak er vanligst i Norge)
+        const pen = { flat: 0, saltak: 0.04, saltak2: 0.04, valm: 0.1, pultN: 0.06, pultS: 0.06, pultØ: 0.06, pultV: 0.06 }[m],
+          score = rms + pen;
+        (!best || score < best.score) && (best = { m, e, s, rms, score });
+      });
+    }
+    if (!best) {
+      // ingen gode laserdata: saltak langs lengste side, standardhøyde
+      const eh = gmin + Math.max(2.6, hDef - 1.8);
+      best = { m: L >= W ? "saltak" : "saltak2", e: eh, s: 0.7, rms: 0, guess: !0 };
+    }
+    // realistiske høyder
+    best.e = Math.max(zLo, Math.min(best.e, gmin + 18));
+    const fr = { o: unrot([0, 0]), u: [c, sn], v: [-sn, c], L, W };
+    // ramme i verdenskoordinater: origo i delens hjørne
+    const oW = unrot(o);
+    fr.o = oW;
+    rfSolid(Pp.map(unrot), fr, best.m, best.e, best.s, zG, V, Fw, Fr);
+    info.push({ type: RF_NAME[best.m], m: best.m, eave: best.e - gmin, ridge: best.e + best.s * ({ saltak: W / 2, saltak2: L / 2, valm: Math.min(L, W) / 2, pultN: W, pultS: W, pultØ: L, pultV: L }[best.m] || 0) - gmin, rms: best.rms, guess: !!best.guess, deg: (Math.atan(best.s) * 180) / Math.PI });
+  });
+  if (!Fr.length) return null;
+  const F = Fw.concat(Fr), top = Math.max(...V.map((q) => q[2]));
+  return { V, F, wallF: Fw.length, roofEnd: F.length, top, gmin, parts: info };
+}
+
 function bldMesh(b, zG, zS) {
   let ring = P2(b.g)[0][0].slice(0, -1);
   if (ring.length < 3) return null;
@@ -2111,6 +2366,11 @@ function bldMesh(b, zG, zS) {
     gr = ring.map((p) => zG(p[0], p[1])),
     gmin = Math.min(...gr),
     hDef = b.h || (b.lev ? 3 * b.lev : 6);
+  // rene takformer (saltak, valm, pult, flatt) tilpasset laserdata – den gamle punktsky-metoden er reserve
+  try {
+    const m = roofModel(ring, zG, zS, hDef);
+    if (m) return m;
+  } catch (e) {}
   let eave, inner = [], top;
   if (zS) {
     // laserdata er støyete (piper, greiner, kanter): median av 3×3 punkter på 0,5 m
@@ -4158,10 +4418,12 @@ function add3DBuildings(s, m) {
   // samme volum som i nedlastingen: vegger fra terrenget, tak fra laserdata
   const d = m(0, 0) - zAt(0, 0),
     zS = D.Tdom ? (x, y) => zAt(x, y, D.Tdom) + d : null,
-    wallM = new THREE.MeshLambertMaterial({ color: 0xece7de, side: THREE.DoubleSide }),
-    roofM = new THREE.MeshLambertMaterial({ color: 0x8d877e, side: THREE.DoubleSide }),
-    onW = new THREE.MeshLambertMaterial({ color: 0xd9cdb8, side: THREE.DoubleSide }),
-    onR = new THREE.MeshLambertMaterial({ color: 0x9a8f7c, side: THREE.DoubleSide });
+    wallM = new THREE.MeshLambertMaterial({ color: 0xf1ede6, side: THREE.DoubleSide }),
+    roofM = new THREE.MeshLambertMaterial({ color: 0x6f6b66, side: THREE.DoubleSide }),
+    onW = new THREE.MeshLambertMaterial({ color: 0xe6d8bf, side: THREE.DoubleSide }),
+    onR = new THREE.MeshLambertMaterial({ color: 0x7d6f5e, side: THREE.DoubleSide }),
+    // tynne konturlinjer gjør formene tydelige (som en arkitektmodell)
+    edgeM = new THREE.LineBasicMaterial({ color: 0x3d3a36, transparent: !0, opacity: 0.55 });
   D._bm = [];
   D.F.bygg.forEach((b) => {
     const t = rings(b.g)[0][0].map(L);
@@ -4177,13 +4439,17 @@ function add3DBuildings(s, m) {
     me.V.forEach((v) => pos.push(v[0], v[2], -v[1]));
     const mk = (F, mat) => {
       if (!F.length) return;
-      const g = new THREE.BufferGeometry();
+      let g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
       g.setIndex(F.flat());
+      // flate skyggeleggingsflater: hver takflate og vegg får én jevn tone
+      g = g.toNonIndexed();
       g.computeVertexNormals();
       const o = new THREE.Mesh(g, mat);
       o.castShadow = o.receiveShadow = !0;
       s.add(o);
+      const ed = new THREE.LineSegments(new THREE.EdgesGeometry(g, 25), edgeM);
+      s.add(ed);
     };
     // vegger og tak hver for seg (gir skarpe kanter og egne farger)
     mk(me.F.slice(0, me.wallF), b.on ? onW : wallM);
@@ -7691,6 +7957,13 @@ function house3D(e, m) {
     o.add(new THREE.Mesh(b, new THREE.MeshLambertMaterial({ color: 15242826, side: THREE.DoubleSide }))));
   o.position.set(e.c[0], n, -e.c[1]);
   o.rotation.y = e.a;
+  // konturlinjer som på de eksisterende byggene
+  o.children.slice().forEach((ch) => {
+    if (!ch.geometry) return;
+    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(ch.geometry, 25), new THREE.LineBasicMaterial({ color: 0x5a3a1c, transparent: !0, opacity: 0.6 }));
+    ln.position.copy(ch.position);
+    o.add(ln);
+  });
   return o;
 }
 function garage3D(e, m) {
@@ -8627,7 +8900,7 @@ function init3D() {
     n = e.clientWidth || 900,
     r = e.clientHeight || 620,
     a = new THREE.WebGLRenderer({ canvas: e, antialias: !0, alpha: !0, preserveDrawingBuffer: !0 });
-  (a.setClearColor(0, 0), a.setPixelRatio(Math.min(2, window.devicePixelRatio || 1)), a.setSize(n, r, !1), (a.shadowMap.enabled = !0));
+  (a.setClearColor(0, 0), a.setPixelRatio(Math.min(2, window.devicePixelRatio || 1)), a.setSize(n, r, !1), (a.shadowMap.enabled = !0), (a.shadowMap.type = THREE.PCFSoftShadowMap));
   const s = new THREE.Scene(),
     o = new THREE.PerspectiveCamera(40, n / r, 0.5, 5e3);
   s.add(new THREE.HemisphereLight(16777215, 12103064, 0.75));
@@ -8635,6 +8908,8 @@ function init3D() {
   (i.position.set(-80, 120, -60),
     (i.castShadow = !0),
     i.shadow.mapSize.set(2048, 2048),
+    (i.shadow.bias = -0.0004),
+    (i.shadow.normalBias = 0.04),
     Object.assign(i.shadow.camera, { left: -160, right: 160, top: 160, bottom: -160, near: 1, far: 700 }),
     s.add(i));
   const l = (e, t, n) => new THREE.Vector3(e, n, -t),
@@ -8842,7 +9117,7 @@ function init3D() {
   const cap = () => {
     const c = $("#cap3d");
     c.textContent = t
-      ? `${c.dataset.st ? c.dataset.st + " · " : ""}Terreng ${fmt(ext.w)} × ${fmt(ext.h)} m fra hoydedata.no · ${D.F.bygg.length} bygg ${"laser" === D.F.byggSrc ? "utledet fra laserdata" : "fra OpenStreetMap med høyder fra laserdata"} · Grønt: byggbart areal${D.lots ? " · Farger: fradeling" : ""}${$("#t3vol") && $("#t3vol").checked && D._vol ? ` · Tillatt høyde: gesims kote ${fmt(D._vol.ges, 1)}, møne kote ${fmt(D._vol.top, 1)}` : ""}${"foto" === D.layers.bg3 ? " · Flyfoto: Esri World Imagery" : "kart" === D.layers.bg3 || "plan" === D.layers.bg3 ? " · Kart: Kartverket" + ("plan" === D.layers.bg3 ? ", plan: DiBK" : "") : ""}`
+      ? `${c.dataset.st ? c.dataset.st + " · " : ""}Terreng ${fmt(ext.w)} × ${fmt(ext.h)} m fra hoydedata.no · ${D.F.bygg.length} bygg ${"laser" === D.F.byggSrc ? "utledet fra laserdata" : "fkb" === D.F.byggSrc ? "fra kommunens kart (FKB), tak tilpasset laserdata" : "fra OpenStreetMap, tak tilpasset laserdata"} · Grønt: byggbart areal${D.lots ? " · Farger: fradeling" : ""}${$("#t3vol") && $("#t3vol").checked && D._vol ? ` · Tillatt høyde: gesims kote ${fmt(D._vol.ges, 1)}, møne kote ${fmt(D._vol.top, 1)}` : ""}${"foto" === D.layers.bg3 ? " · Flyfoto: Esri World Imagery" : "kart" === D.layers.bg3 || "plan" === D.layers.bg3 ? " · Kart: Kartverket" + ("plan" === D.layers.bg3 ? ", plan: DiBK" : "") : ""}`
       : "Høydedata manglet – flatt terreng vist.";
   };
   let y, v = !0;
