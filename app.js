@@ -5923,12 +5923,37 @@ function makeLots(reset) {
   lotChecks();
 }
 const minTxt = (m) => (m % 100 === 1 ? "over " + fmt(m - 1) : "min. " + fmt(m)) + " m²";
+// bredde mot vei (fasade) og hjørnetomt – målt langs tomtegrensen der den ligger inntil vei
+function lotFront(g, RR) {
+  let len = 0;
+  const ang = [];
+  P2(g).forEach((poly) => {
+    const r = poly[0];
+    for (let i = 1; i < r.length; i++) {
+      const a = r[i - 1], b = r[i], el = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (el < 0.05) continue;
+      const n = Math.max(1, Math.round(el)), step = el / n, an = ((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI + 180) % 180;
+      for (let j = 0; j < n; j++) {
+        const t = (j + 0.5) / n, q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        if (RR.some((rd) => polyDistPt(q, rd.pts) - rd.w / 2 <= (rd.mine ? 1.2 : 5))) (len += step), ang.push([an, step]);
+      }
+    }
+  });
+  let corner = !1;
+  if (ang.length) {
+    const a0 = ang.reduce((m, x) => (x[1] > m[1] ? x : m), ang[0])[0], d = (x) => Math.min(Math.abs(x - a0), 180 - Math.abs(x - a0));
+    const A = ang.filter((x) => d(x[0]) < 25).reduce((s, x) => s + x[1], 0), B = ang.filter((x) => d(x[0]) > 55).reduce((s, x) => s + x[1], 0);
+    corner = A >= 5 && B >= 5;
+  }
+  return { len, corner };
+}
 function lotChecks() {
   const p = D.params,
     L = (D.lots || []).filter(Boolean),
     ny = L.length - 1,
     out = [],
-    gap = p.husAvst ?? 8;
+    gap = p.husAvst ?? 8,
+    RR = frontRoads();
   const li = D.lekInfo;
   L.forEach((l) => {
     const c = [];
@@ -5957,6 +5982,11 @@ function lotChecks() {
             : ["bad", "Ingen vei i nærheten – tegn felles vei"],
     );
     c.push(l.bygA >= 60 ? ["ok", `Byggbart ${fmt(l.bygA)} m²`] : l.exist ? ["ok", "Har eksisterende bygg"] : ["bad", `Lite byggbart areal (${fmt(l.bygA)} m²)`]);
+    const fr = lotFront(l.g, RR), mf = p.minFront || 0;
+    l.front = fr.len;
+    l.corner = fr.corner;
+    if (l.rdOk && !l.keepExist)
+      c.push(mf && fr.len < mf - 0.05 ? ["bad", `Bare ${fmt(fr.len, 1)} m mot vei – du har satt minst ${fm1(mf)} m`] : ["ok", `${fmt(fr.len)} m mot vei${fr.corner ? " · hjørnetomt" : ""}`]);
     const tf = D.tf || {};
     if (D.showHouse && !l.keepExist) {
       const tn = (BOLIGTYPE[tf.type || "ene"] || BOLIGTYPE.ene).navn;
@@ -6782,8 +6812,8 @@ function tfWinHTML() {
   const tf = tfDefaults(),
     hasB = D.F.bygg.some((b) => b.on),
     n = D.p;
-  return `<div class="tfw-h"><div class="tfw-ti"><b>Testfit</b><span>${esc(n.adresse || (n.kommunenavn ? n.kommunenavn + " " : "Gnr. ") + n.gnr + "/" + n.bnr)}</span></div><div class="tfw-st" id="tfwStats"></div>
-    <button class="btn" data-kart title="Last ned situasjonskart i målestokk">Kart PDF</button><div class="seg" id="tfView"><button data-v="plan" class="on">Plan</button><button data-v="3d">3D</button></div><button class="btn" id="tfClose">Lukk ✕</button></div>
+  return `<div class="tfw-h"><div class="tfw-ti"><b>Testfit</b><span>${esc(pmName())}</span></div><div class="tfw-st" id="tfwStats"></div>
+    <button class="btn dark" data-pm title="Kart, sammendrag, 3D-modell og lenker i én mappe">📁 Prosjektmappe</button><button class="btn" data-kart title="Last ned situasjonskart i målestokk">Kart PDF</button><div class="seg" id="tfView"><button data-v="plan" class="on">Plan</button><button data-v="3d">3D</button></div><button class="btn" id="tfClose">Lukk ✕</button></div>
   <div class="tfw-b">
     <aside class="tfw-l">
       <div class="tg"><h5>1 · Mål</h5>
@@ -6819,6 +6849,7 @@ function tfWinHTML() {
         ${D.lnfA > 20 && !D.dispOnly ? `<label class="ck"><input type="checkbox" id="tfLnf" ${tf.lnfFollow !== !1 ? "checked" : ""}> LNF/annet formål følger tomtene bak</label><p class="hint">Da er formålsgrensen ikke nabogrense, og 4 m-kravet gjelder bare mot de nye tomtegrensene.</p>` : ""}
         <div class="tfrow"><div class="seg" id="tfMeth"><button data-v="felt">Langs vei</button><button data-v="strips">Striper</button><button data-v="grid">Rutenett</button></div><button class="btn sm" id="tEq">Like store</button><button class="btn sm" id="tRot">Snu 90°</button></div>
         <label class="rng">Vinkel <input type="range" id="tAng" min="0" max="179" step="1"></label>
+        <div class="tfrow"><span class="tfl">Min. bredde mot vei</span><input type="number" id="tfFront" min="0" max="40" step="1" value="${D.params.minFront || 0}" style="width:60px"><span class="hint">m (0 = av). Tomter som blir smalere mot veien regnes som avvik.</span></div>
       </div>
       <div class="tg btns"><button class="btn dark" id="tfGo">Lag forslag</button><button class="btn" id="tfMore">+ Flere varianter</button><button class="btn" id="tfOff2">Nullstill</button></div>
     </aside>
@@ -6896,6 +6927,26 @@ function closeTF() {
   mapHint();
   R3 && R3.refresh && R3.refresh();
 }
+// kvalitetsrapport for forslaget (inspirert av ParcelFlux): dekning, størrelser, bredde mot vei, hjørnetomter, restflater
+function tfQualHTML() {
+  const L = (D.lots || []).filter((l) => l && !l.lek);
+  if (!L.length) return "";
+  const A = L.map((l) => l.area).sort((a, b) => a - b), med = A[A.length >> 1],
+    cov = D.bygA ? (100 * L.reduce((s, l) => s + (l.bygA || 0), 0)) / D.bygA : 0,
+    F = L.filter((l) => l.rdOk && !l.keepExist && isFinite(l.front)), fm = F.length ? F.reduce((s, l) => s + l.front, 0) / F.length : 0,
+    fmin = F.length ? F.reduce((m, l) => (l.front < m.front ? l : m), F[0]) : null,
+    corner = L.filter((l) => l.corner).length,
+    minA = (D.params && D.params.minTomt) || 0,
+    rest = L.filter((l) => !l.main && ((minA && l.area < minA) || (l.bygA < 60 && !l.exist))),
+    row = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+  return `<h5 class="tfh">Kvalitet på forslaget</h5><div class="tfq">
+    ${row("Tomtestørrelse", `${fmt(A[0])}–${fmt(A[A.length - 1])} m² <small>(median ${fmt(med)})</small>`)}
+    ${row("Byggbart etter deling", `${fmt(L.reduce((s, l) => s + (l.bygA || 0), 0))} m² <small>(${fmt(Math.min(100, cov))} % av ${fmt(D.bygA)} m²)</small>`)}
+    ${F.length ? row("Bredde mot vei", `snitt ${fmt(fm)} m <small>(smalest ${fmt(fmin.front, 1)} m, ${esc(fmin.name)})</small>`) : ""}
+    ${row("Hjørnetomter", corner ? `${corner}` : "ingen")}
+    ${row("Restflater", rest.length ? `<span style="color:var(--red)">${rest.length}: ${rest.map((l) => esc(l.name)).join(", ")}</span>` : "ingen")}
+  </div>${rest.length ? `<p class="hint">Restflater er for små eller har for lite byggbart areal. Prøv én tomt færre, «Like store» eller dra delelinjen inn mot nabotomta.</p>` : ""}`;
+}
 function renderTFOut() {
   const el = $("#tfOut");
   if (!el) return;
@@ -6929,6 +6980,7 @@ function renderTFOut() {
         `<div class="tfalt ${i === D.tfSel ? "on" : ""}" data-alt="${i}">${0 === i ? '<span class="best">Best</span>' : ""}<div class="th">${tfThumb(a)}</div><div class="tt"><b>${i + 1}.</b> ${esc(a.label)}</div><div class="ts">${a.stats.units} boenh. · ${fmt(a.stats.bra)} m² BRA · ${fmt(100 * a.stats.util)} %</div><div>${a.stats.bad ? `<span class="chip bad">${a.stats.bad} avvik</span>` : a.stats.warn ? `<span class="chip warn">${a.stats.warn} å sjekke</span>` : '<span class="chip ok">OK</span>'}</div></div>`,
     )
     .join("")}${D.tfSel < 0 ? `<div class="tfalt on"><div class="th">${tfThumb({ lots: D.lots })}</div><div class="tt"><b>Egendefinert</b></div><div class="ts">justert i kartet</div></div>` : ""}</div>${alts.length > 4 && !(D.tfSel >= 4) ? `<button class="btn sm wide" id="altAll">${D.altAll ? "Vis færre" : `Vis alle ${alts.length} forslag`}</button>` : ""}`;
+  el.insertAdjacentHTML("beforeend", tfQualHTML());
   $("#altAll") && ($("#altAll").onclick = () => ((D.altAll = !D.altAll), renderTFOut()));
   el.querySelectorAll("[data-alt]").forEach(
     (c) =>
@@ -6964,6 +7016,7 @@ function wireTF() {
   on("tfGap", "onchange", (e) => ((D.params.husAvst = +e.target.value), reRules()));
   on("tfVei", "onchange", (e) => ((D.params.husVei = Math.max(0, num(e.target.value) ?? 0)), reRules()));
   on("tfNabo", "onchange", (e) => ((D.params.nabo = Math.max(0, num(e.target.value) ?? 4)), reRules()));
+  on("tfFront", "onchange", (e) => ((D.params.minFront = Math.max(0, num(e.target.value) ?? 0)), D.lots && (lotChecks(), tfRefresh())));
   document.querySelectorAll("#tfPlan button").forEach((b) => (b.onclick = () => ((tf.plan = b.dataset.v), D.lots ? (D.tfExpertRan ? tfExpert() : tfRun()) : renderTFOut())));
   document.querySelectorAll("#tfMeth button").forEach((b) => (b.onclick = () => ((tf.method = b.dataset.v), D.lots ? ((D.tfSel = -1), makeLots(!0), tfRefresh()) : renderTFOut())));
   document.querySelectorAll("#tfEtg button").forEach((b) => (b.onclick = () => ((tf.etg = +b.dataset.v), redo())));
@@ -7763,9 +7816,9 @@ function paneHTML(r, o, date) {
       .trim(),
     cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   return `<header class="ph">
-    <h1>${esc(n.adresse || (n.kommunenavn ? n.kommunenavn + " " : "Gnr. ") + n.gnr + "/" + n.bnr)}</h1>
-    <p class="pm">${esc(n.kommunenavn || "")} kommune, gnr. ${n.gnr}/${n.bnr}${n.fnr ? "/" + n.fnr : ""} <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0" target="_blank" rel="noopener">Se eiendom</a> <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}" target="_blank" rel="noopener">Norgeskart</a></p>
-    <div class="pa noprint"><button class="ib" id="bLink">Kopier lenke</button><button class="ib" id="bPrint">Skriv ut</button><button class="ib" data-xp>Last ned 3D-modell</button><button class="ib" data-kart>Last ned kart (PDF)</button><button class="ib" id="bNew">Ny tomt</button></div>
+    <h1>${esc(n.adresse ? n.adresse.replace(/,\s*(\d{4})\s+(.+)$/, (m, z, by) => `, ${z} ${PM_TC(by)}`) : (n.kommunenavn ? PM_TC(n.kommunenavn) + " " : "Gnr. ") + n.gnr + "/" + n.bnr)}</h1>
+    <p class="pm">${esc(PM_TC(n.kommunenavn))} kommune, gnr. ${n.gnr}/${n.bnr}${n.fnr ? "/" + n.fnr : ""} <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0" target="_blank" rel="noopener">Se eiendom</a> <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}" target="_blank" rel="noopener">Norgeskart</a></p>
+    <div class="acts noprint"><button class="btn dark pm" data-pm title="Kart, sammendrag, 3D-modell og lenker i én mappe">📁 Last ned prosjektmappe</button><div class="row2"><button data-kart>Kart PDF</button><button data-xp>3D-modell</button><button id="bPrint">Skriv ut</button><button id="bLink">Kopier lenke</button><button id="bNew">Ny tomt</button></div></div>
   </header>
   <div class="vd ${v.lvl}" id="vd"><span class="dot" aria-hidden="true"></span><div><b>${esc(v.title)}</b>${vShort ? `<p>${esc(vShort)}</p>` : ""}</div></div>
   <button class="hero" data-go="kart"><span class="hn">${fmt(D.bygA)}<small> m²</small></span><span class="hl">kan bebygges${D.lnfA > 20 && !D.dispOnly ? " i " + esc(lcName(D.main ? D.main.name : "byggeformålet")) : ""}</span><span class="hs">Grønt i kartet. Minst ${fm1(p.nabo)} m fra nabogrensen, utenfor byggegrenser og faresoner.</span></button>
@@ -8773,6 +8826,7 @@ async function xpBuild(o, prog) {
   const zs = [];
   SP.forEach((s) => zs.push(s.z));
   files.push({ name: base + "LES MEG.txt", data: xpReadme(X, G, o, { nB: B.list.length, nH: H.length, nT: T.length, nC: C1.length, ortoKilde, files: files.map((q) => q.name.slice(base.length)) }) });
+  if (o.raw) return { files, base, stats: { nB: B.list.length, nT: T.length, nH: H.length } };
   P("Pakker zip …");
   return { blob: await xpZip(files), name: nm + " – 3D-modell.zip", X, G, stats: { nB: B.list.length, nT: T.length, nH: H.length } };
 }
@@ -8833,15 +8887,19 @@ function xpSize(o) {
     return "";
   }
 }
+function xpEnsureCSS() {
+  if (document.getElementById("xpcss")) return;
+  const st = document.createElement("style");
+  st.id = "xpcss";
+  st.textContent = ".xpw{position:fixed;inset:0;z-index:1200;background:rgba(20,24,22,.42);display:flex;align-items:center;justify-content:center;padding:16px}.xpd{background:#fff;border-radius:16px;width:min(560px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.25);padding:22px 24px}.xpd h3{margin:0;font-size:20px;font-weight:600}.xpd .sub{color:var(--muted);font-size:13.5px;margin:4px 0 16px}.xpd .row{margin:14px 0}.xpd .lb{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}.xpd .seg{flex-wrap:wrap}.xpd .seg button{padding:7px 12px;font-size:13.5px}.xpp{display:grid;grid-template-columns:1fr 1fr;gap:8px}.xpp button{text-align:left;border:1px solid var(--line2);background:#fff;border-radius:10px;padding:10px 12px;font-size:13px;color:var(--muted);line-height:1.35}.xpp button b{display:block;color:var(--ink);font-size:14.5px;margin-bottom:2px}.xpp button.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset;background:var(--accs,#eef5f0)}.xpd .cks{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13.5px}.xpd .note2{font-size:12.5px;color:var(--muted);margin-top:6px}.xpd .ft{display:flex;gap:10px;align-items:center;margin-top:18px}.xpd .ft .sp{flex:1}.xpd .prog{font-size:13px;color:var(--ink);min-height:18px}.xpd .prog.err{color:var(--red)}@media (max-width:520px){.xpp{grid-template-columns:1fr}}";
+  document.head.appendChild(st);
+}
 function openXP() {
   if (!D || !D.plot) return;
   const o = xpOpt(), has = !!(D.lots || D.prop);
   let w = $("#xpw");
   if (!w) {
-    const st = document.createElement("style");
-    st.textContent =
-      ".xpw{position:fixed;inset:0;z-index:1200;background:rgba(20,24,22,.42);display:flex;align-items:center;justify-content:center;padding:16px}.xpd{background:#fff;border-radius:16px;width:min(560px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.25);padding:22px 24px}.xpd h3{margin:0;font-size:20px;font-weight:600}.xpd .sub{color:var(--muted);font-size:13.5px;margin:4px 0 16px}.xpd .row{margin:14px 0}.xpd .lb{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}.xpd .seg{flex-wrap:wrap}.xpd .seg button{padding:7px 12px;font-size:13.5px}.xpp{display:grid;grid-template-columns:1fr 1fr;gap:8px}.xpp button{text-align:left;border:1px solid var(--line2);background:#fff;border-radius:10px;padding:10px 12px;font-size:13px;color:var(--muted);line-height:1.35}.xpp button b{display:block;color:var(--ink);font-size:14.5px;margin-bottom:2px}.xpp button.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset;background:var(--accs,#eef5f0)}.xpd .cks{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13.5px}.xpd .note2{font-size:12.5px;color:var(--muted);margin-top:6px}.xpd .ft{display:flex;gap:10px;align-items:center;margin-top:18px}.xpd .ft .sp{flex:1}.xpd .prog{font-size:13px;color:var(--ink);min-height:18px}.xpd .prog.err{color:var(--red)}@media (max-width:520px){.xpp{grid-template-columns:1fr}}";
-    document.head.appendChild(st);
+    xpEnsureCSS();
     w = document.createElement("div");
     w.id = "xpw";
     w.className = "xpw";
@@ -9183,6 +9241,357 @@ document.addEventListener("click", (e) => {
   (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => (t.textContent = "Kopiert ✓"), () => (t.textContent = v));
   setTimeout(() => (t.textContent = "Kopier gnr/bnr"), 2500);
 });
+
+
+// ===== Prosjektmappe: alt samlet i én mappe som heter det samme som adressen =====
+const PM_TC = (s) => String(s || "").toLowerCase().replace(/(^|[\s-])\S/g, (c) => c.toUpperCase());
+function pmName() {
+  const p = D.p, a = (p.adresse || "").trim(), k = PM_TC(p.kommunenavn);
+  let n = a ? a.replace(/,\s*(\d{4})\s+(.+)$/, (m, z, by) => `, ${z} ${PM_TC(by)}`) : `${k ? k + " " : ""}gnr ${p.gnr}-${p.bnr}${p.fnr ? "-" + p.fnr : ""}`;
+  return n.replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+function pmOpt() {
+  return (D.pmO = D.pmO || { kart: [500, 1000, 2000], foto: !0, x3d: !0, pre: "archicad", study: !0 });
+}
+// lite IndexedDB-lager for mappen brukeren valgte sist
+const pmIDB = (mode, fn) =>
+  new Promise((ok, no) => {
+    const r = indexedDB.open("mulighetsstudie", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onerror = () => no(r.error);
+    r.onsuccess = () => {
+      const tx = r.result.transaction("kv", mode), q = fn(tx.objectStore("kv"));
+      tx.oncomplete = () => ok(q && q.result);
+      tx.onerror = () => no(tx.error);
+    };
+  });
+const pmGetDir = () => pmIDB("readonly", (s) => s.get("dir")).catch(() => null);
+const pmSetDir = (h) => pmIDB("readwrite", (s) => s.put(h, "dir")).catch(() => null);
+const pmCanDir = () => "function" == typeof window.showDirectoryPicker && window.self === window.top;
+async function pmPickDir(force) {
+  let h = force ? null : await pmGetDir();
+  if (h) {
+    try {
+      let q = await h.queryPermission({ mode: "readwrite" });
+      "granted" !== q && (q = await h.requestPermission({ mode: "readwrite" }));
+      "granted" !== q && (h = null);
+    } catch (e) {
+      h = null;
+    }
+  }
+  if (!h) {
+    h = await window.showDirectoryPicker({ id: "mulighetsstudie", mode: "readwrite", startIn: "documents" });
+    await pmSetDir(h);
+  }
+  return h;
+}
+async function pmWrite(root, files, prog) {
+  const cache = new Map();
+  const dirOf = async (parts) => {
+    let h = root, key = "";
+    for (const p of parts) {
+      key += "/" + p;
+      if (!cache.has(key)) cache.set(key, await h.getDirectoryHandle(p, { create: !0 }));
+      h = cache.get(key);
+    }
+    return h;
+  };
+  let i = 0;
+  for (const f of files) {
+    const parts = f.name.split("/"), fn = parts.pop(), d = await dirOf(parts), fh = await d.getFileHandle(fn, { create: !0 }), w = await fh.createWritable();
+    await w.write("string" == typeof f.data ? new Blob([f.data], { type: "text/plain" }) : f.data instanceof Blob ? f.data : new Blob([f.data]));
+    await w.close();
+    prog && prog(`Lagrer filer … ${++i} av ${files.length}`);
+  }
+}
+const pmBytes = async (b) => (b instanceof Blob ? new Uint8Array(await b.arrayBuffer()) : b);
+// SVG → JPEG (for sammendraget)
+async function pmRaster(svg, W, H) {
+  const s = svg.replace("<svg ", `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" `),
+    u = URL.createObjectURL(new Blob([s], { type: "image/svg+xml" }));
+  try {
+    const im = await loadImg(u), c = document.createElement("canvas");
+    c.width = W;
+    c.height = H;
+    const x = c.getContext("2d");
+    x.fillStyle = "#fbfaf7";
+    x.fillRect(0, 0, W, H);
+    x.drawImage(im, 0, 0, W, H);
+    return { canvas: c, jpg: await xpBlob(c, "image/jpeg", 0.9), png: await xpBlob(c, "image/png") };
+  } finally {
+    URL.revokeObjectURL(u);
+  }
+}
+// ett-sides sammendrag (A4 stående) med tomteplan, nøkkeltall og tomteliste
+async function pmSummary() {
+  const W = 210, H = 297, M = 16, pt = (v) => (v * 72) / 25.4, C = [], p = D.p, P = D.params,
+    col = (hex) => {
+      const n = parseInt(hex.slice(1), 16);
+      return `${((n >> 16) / 255).toFixed(3)} ${(((n >> 8) & 255) / 255).toFixed(3)} ${((n & 255) / 255).toFixed(3)}`;
+    },
+    text = (s, x, y, size, bold, color) => C.push("BT", `/${bold ? "F2" : "F1"} ${size} Tf`, `${col(color || "#16181a")} rg`, `${pt(x).toFixed(2)} ${pt(H - y).toFixed(2)} Td`, `${kpStr(s)} Tj`, "ET"),
+    wrap = (s, size, wmm) => {
+      const max = Math.max(10, Math.floor(pt(wmm) / (0.5 * size))), out = [];
+      let line = "";
+      String(s).split(/\s+/).forEach((w) => ((line + " " + w).trim().length > max ? (out.push(line), (line = w)) : (line = (line + " " + w).trim())));
+      line && out.push(line);
+      return out;
+    },
+    rule = (y, c) => C.push(`${col(c || "#d2cfc8")} RG`, "0.5 w", `${pt(M).toFixed(2)} ${pt(H - y).toFixed(2)} m ${pt(W - M).toFixed(2)} ${pt(H - y).toFixed(2)} l S`);
+  let y = M + 6;
+  text("MULIGHETSSTUDIE", M, y, 8, !0, "#6d6f72");
+  text("VÅRDAL ARKITEKTER", W - M - 40, y, 8, !0, "#2e4a40");
+  y += 9;
+  text(p.adresse || `Gnr. ${p.gnr}/${p.bnr}`, M, y, 17, !0);
+  y += 6;
+  text(`${PM_TC(p.kommunenavn)} kommune · gnr. ${p.gnr} bnr. ${p.bnr}${p.fnr ? " fnr. " + p.fnr : ""} · laget ${new Date().toLocaleDateString("no-NO")}`, M, y, 9, !1, "#4a4d50");
+  y += 5;
+  rule(y);
+  // tomteplan
+  const iw = W - 2 * M, ih = 92;
+  let img = null;
+  try {
+    const r = await pmRaster(tfThumb({ lots: (D.lots || []).filter(Boolean) }), 1600, Math.round((1600 * ih) / iw));
+    img = { w: r.canvas.width, h: r.canvas.height, data: r.jpg };
+    C.push("q", `${pt(iw).toFixed(2)} 0 0 ${pt(ih).toFixed(2)} ${pt(M).toFixed(2)} ${pt(H - y - 3 - ih).toFixed(2)} cm`, "/Im1 Do", "Q");
+  } catch (e) {}
+  y += ih + 9;
+  // konklusjon
+  const v = D.verdict || {};
+  v.title && (text(v.title, M, y, 11.5, !0, "lvl" in v && "bad" === v.lvl ? "#b5362c" : "#2e4a40"), (y += 5));
+  v.txt && wrap(v.txt, 8.5, iw).slice(0, 4).forEach((l) => (text(l, M, y, 8.5, !1, "#3b3d40"), (y += 4)));
+  y += 3;
+  // nøkkeltall i to kolonner
+  const rd = adkomst(), hz = [...new Set(D.F.nve.filter((e) => 0 === e.dist).map((e) => ("flom" === e.kind ? "flom" : "kvikk" === e.kind ? "kvikkleire" : "skred")))],
+    st = D.lots ? tfStats() : null,
+    facts = [
+      ["Tomteareal", fmt(D.area) + " m²"],
+      ["Formål", D.main ? D.main.name : "Ukjent"],
+      ["Maks bebygd areal", fmt(D.maxBYA) + " m²" + (P.byaM2 ? "" : ` (${fmt(P.bya)} % BYA)`)],
+      ["Maks høyde", `gesims ${fm1(P.gesims)} m / møne ${fm1(P.mone)} m`],
+      ["Byggbart areal", fmt(D.bygA) + " m²"],
+      ["Antall tomter", `inntil ${tfLimit()}${tfMax() > tfLimit() ? ` (${tfMax()} med ny plan)` : ""}`],
+      ["Vei", rd ? `${rd.name || roadRef(rd)}, ${(VEGKAT[rd.cat] || "vei").toLowerCase()}` : "Ingen funnet"],
+      ["Faresoner", hz.length ? hz.join(", ") + " på tomten" : "Ingen på tomten"],
+    ];
+  st && facts.push(["Forslaget", `${st.lots} tomter · ${st.units} boenheter · ${fmt(st.bra)} m² BRA`], ["Status", st.bad ? `${st.bad} avvik` : st.warn ? `${st.warn} punkter å sjekke` : "Ingen avvik"]);
+  const cw = iw / 2;
+  facts.forEach((f, i) => {
+    const cx = M + (i % 2) * cw, cy = y + Math.floor(i / 2) * 10;
+    text(f[0].toUpperCase(), cx, cy, 6.5, !0, "#6d6f72");
+    text(String(f[1]).slice(0, 52), cx, cy + 4.2, 9.5, !0);
+  });
+  y += Math.ceil(facts.length / 2) * 10 + 3;
+  // tomteliste
+  const L = (D.lots || []).filter(Boolean);
+  if (L.length) {
+    rule(y - 1);
+    y += 4;
+    const cols = [[M, "Tomt"], [M + 22, "Areal"], [M + 44, "Byggbart"], [M + 68, "Bolig"], [M + 118, "Mot vei"], [M + 140, "Status"]];
+    cols.forEach((c) => text(c[1].toUpperCase(), c[0], y, 6.5, !0, "#6d6f72"));
+    y += 4.5;
+    for (const l of L) {
+      if (y > H - 24) {
+        text(`… og ${L.length - L.indexOf(l)} tomter til (se Tomter.csv)`, M, y, 8, !1, "#6d6f72");
+        y += 4.5;
+        break;
+      }
+      const bad = (l.checks || []).filter((c) => "bad" === c[0]).length, warn = (l.checks || []).filter((c) => "warn" === c[0]).length;
+      text(l.name + (l.main ? " (hovedteig)" : l.lek ? " (lek)" : ""), cols[0][0], y, 8.5, !0, l.col);
+      text(fmt(l.area) + " m²", cols[1][0], y, 8.5);
+      text(fmt(l.bygA) + " m²", cols[2][0], y, 8.5);
+      text(l.keepExist ? "Eksisterende" : l.prop ? `${fmt(l.prop.w, 1)} × ${fmt(l.prop.d, 1)} m, ${fmt(l.prop.area * (l.prop.etg || 1))} m² BRA` : "–", cols[3][0], y, 8.5);
+      text(isFinite(l.front) && l.rdOk ? fmt(l.front) + " m" : l.rdOk ? "ja" : "nei", cols[4][0], y, 8.5);
+      text(bad ? bad + " avvik" : warn ? warn + " å sjekke" : "OK", cols[5][0], y, 8.5, !0, bad ? "#b5362c" : warn ? "#8a5a12" : "#2f7a4f");
+      y += 4.6;
+    }
+  }
+  rule(H - 16);
+  wrap("Laget fra offentlige data (Kartverket, DiBK, NVE, NVDB, hoydedata.no). Erstatter ikke planbestemmelser, innmåling eller forhåndskonferanse med kommunen.", 7, iw).forEach((l, i) => text(l, M, H - 11.5 + i * 3.4, 7, !1, "#6d6f72"));
+  return kpPDF(W, H, C.join("\n"), img);
+}
+function pmCSV() {
+  const L = (D.lots || []).filter(Boolean), q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const rows = [["Tomt", "Areal m2", "I byggeformal m2", "Maks BYA m2", "Byggbart m2", "Bolig", "BYA bolig m2", "BRA m2", "Mot vei m", "Hjornetomt", "Avvik", "Merknader"]];
+  L.forEach((l) =>
+    rows.push([l.name, Math.round(l.area), Math.round(l.fA || 0), Math.round(l.maxBYA || 0), Math.round(l.bygA || 0), l.keepExist ? "Eksisterende" : l.prop ? `${fmt(l.prop.w, 1)}x${fmt(l.prop.d, 1)} m` : "", l.prop ? Math.round(l.prop.area) : "", l.prop ? Math.round(l.prop.area * (l.prop.etg || 1)) : "", isFinite(l.front) ? Math.round(l.front) : "", l.corner ? "ja" : "", (l.checks || []).filter((c) => "bad" === c[0]).length, (l.checks || []).map((c) => c[1]).join("; ")]),
+  );
+  return "\ufeff" + rows.map((r) => r.map(q).join(";")).join("\r\n") + "\r\n";
+}
+function pmGeoJSON() {
+  const F = [{ type: "Feature", properties: { type: "eiendom", gnr: D.p.gnr, bnr: D.p.bnr, areal: Math.round(D.area) }, geometry: D.plot.geometry || D.plot }];
+  D.byg && F.push({ type: "Feature", properties: { type: "byggbart", areal: Math.round(D.bygA) }, geometry: D.byg.geometry || D.byg });
+  (D.lots || []).filter(Boolean).forEach((l) => {
+    F.push({ type: "Feature", properties: { type: "tomt", navn: l.name, areal: Math.round(l.area), byggbart: Math.round(l.bygA || 0) }, geometry: l.g.geometry || l.g });
+    l.prop && F.push({ type: "Feature", properties: { type: "bolig", tomt: l.name, bya: Math.round(l.prop.area), etasjer: l.prop.etg || 1 }, geometry: { type: "Polygon", coordinates: [l.prop.rc.map(LL).concat([LL(l.prop.rc[0])])] } });
+  });
+  roadPoly() && F.push({ type: "Feature", properties: { type: "felles vei" }, geometry: roadPoly().geometry || roadPoly() });
+  return JSON.stringify({ type: "FeatureCollection", name: pmName(), crs: { type: "name", properties: { name: "urn:ogc:def:crs:OGC:1.3:CRS84" } }, features: F });
+}
+const pmURL = (u) => `[InternetShortcut]\r\nURL=${u}\r\n`;
+function pmLinks() {
+  const p = D.p, kn = PM_TC(p.kommunenavn), k = BSAK[+p.knr], ad = (p.adresse || "").split(",")[0].trim(),
+    arkiv = k ? k.u + (k.q && ad ? "&searchTerm=" + encodeURIComponent(ad).replace(/%20/g, "+") : "") : `https://www.google.com/search?q=${encodeURIComponent(kn + " kommune byggesaksarkiv innsyn byggesak tegninger")}`,
+    seeiendom = `https://seeiendom.kartverket.no/eiendom/${p.knr}/${p.gnr}/${p.bnr}/${p.fnr || 0}/0`,
+    norgeskart = `https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}`,
+    studie = location.href.split("#")[0] + "#t" + p.knr + "-" + p.gnr + "-" + p.bnr + (p.fnr ? "-" + p.fnr : "");
+  return { arkiv, arkivT: k ? `Byggesaksarkiv – ${kn} kommune` : `Finn byggesaksarkivet i ${kn || "kommunen"}`, arkivH: k ? k.h : "Søk etter kommunens innsyn for byggesaker og søk på gnr/bnr.", seeiendom, norgeskart, studie, infoland: "https://www.infoland.no/" };
+}
+function pmLinksHTML(lk, exist) {
+  const a = (u, t, s) => `<li><a href="${esc(u)}">${esc(t)}</a><br><small>${esc(s)}</small></li>`;
+  return `<!DOCTYPE html><html lang="no"><head><meta charset="utf-8"><title>Lenker – ${esc(pmName())}</title><style>body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;color:#16181a}li{margin:12px 0}small{color:#6d6f72}a{color:#2e4a40;font-weight:600}</style></head><body><h1 style="font-size:22px">${esc(pmName())}</h1><p>Gnr/bnr ${D.p.gnr}/${D.p.bnr}${D.p.fnr ? "/" + D.p.fnr : ""}</p><ul>
+  ${a(lk.studie, "Åpne mulighetsstudien igjen", "Samme tomt i Mulighetsstudie-appen")}
+  ${exist ? a(lk.arkiv, lk.arkivT, lk.arkivH + " Godkjente tegninger, søknader og ferdigattest.") : ""}
+  ${a(lk.seeiendom, "Se eiendom – Kartverket", "Bygningsdata: byggeår, bruksareal og tinglyste dokumenter")}
+  ${a(lk.norgeskart, "Norgeskart", "Kart og flyfoto")}
+  ${exist ? a(lk.infoland, "Infoland", "Kjøp komplett byggesak eller tegninger") : ""}
+  </ul></body></html>`;
+}
+function pmReadme(list, o) {
+  const p = D.p;
+  return [
+    `Prosjektmappe: ${pmName()}`,
+    `${PM_TC(p.kommunenavn)} kommune, gnr ${p.gnr} bnr ${p.bnr}${p.fnr ? " fnr " + p.fnr : ""}`,
+    `Laget ${new Date().toLocaleString("no-NO")} med Vårdal Arkitekter – Mulighetsstudie`,
+    "",
+    "Innhold:",
+    ...list.map((n) => "  " + n),
+    "",
+    "Kartene er i riktig målestokk når de skrives ut i 100 % (ikke «tilpass siden»).",
+    ...(o.x3d ? ["3D-modellen har egen LES MEG i 03 3D-modell med import til Archicad."] : []),
+    "Tallene er beregnet fra offentlige data og erstatter ikke planbestemmelser, innmåling eller forhåndskonferanse.",
+  ].join("\r\n");
+}
+async function pmBuild(o, prog) {
+  const P = (t) => prog && prog(t), files = [], root = pmName() + "/", exist = D.F.bygg.some((b) => b.on), study = o.study && !!(D.lots || D.prop);
+  // 01 Kart
+  for (const sc of o.kart) {
+    P(`Lager kart 1:${sc} …`);
+    const r = await kpBuild({ ...kpOpt(), scale: sc, bg: "fkb", study });
+    files.push({ name: root + `01 Kart/Kart 1-${sc}.pdf`, data: await pmBytes(r.blob) });
+  }
+  if (o.foto) {
+    P("Lager flyfotokart 1:1000 …");
+    const r = await kpBuild({ ...kpOpt(), scale: 1000, bg: "foto", study });
+    files.push({ name: root + "01 Kart/Flyfoto 1-1000.pdf", data: await pmBytes(r.blob) });
+  }
+  // 02 Mulighetsstudie
+  P("Skriver sammendrag …");
+  files.push({ name: root + "02 Mulighetsstudie/Sammendrag.pdf", data: await pmBytes(await pmSummary()) });
+  if (D.lots) {
+    files.push({ name: root + "02 Mulighetsstudie/Tomter.csv", data: pmCSV() });
+    try {
+      const r = await pmRaster(tfThumb({ lots: D.lots.filter(Boolean) }), 2400, 1600);
+      files.push({ name: root + "02 Mulighetsstudie/Tomteplan.png", data: r.png });
+    } catch (e) {}
+  }
+  files.push({ name: root + "02 Mulighetsstudie/Tomt og forslag.geojson", data: pmGeoJSON() });
+  // 03 3D-modell
+  if (o.x3d) {
+    const r = await xpBuild({ ...xpOpt(), pre: o.pre, study, raw: !0 }, (t) => P("3D-modell: " + t.toLowerCase()));
+    r.files.forEach((f) => files.push({ name: root + "03 3D-modell/" + f.name.slice(r.base.length), data: f.data }));
+  }
+  // 04 Eksisterende bygg + lenker
+  const lk = pmLinks();
+  if (exist) {
+    files.push({ name: root + "04 Eksisterende bygg/Byggesaksarkiv.url", data: pmURL(lk.arkiv) });
+    files.push({ name: root + "04 Eksisterende bygg/Se eiendom (Kartverket).url", data: pmURL(lk.seeiendom) });
+    files.push({ name: root + "04 Eksisterende bygg/Bestill tegninger (Infoland).url", data: pmURL(lk.infoland) });
+  }
+  files.push({ name: root + "Lenker.html", data: pmLinksHTML(lk, exist) });
+  files.push({ name: root + "LES MEG.txt", data: pmReadme(files.map((f) => f.name.slice(root.length)), o) });
+  return { files, root };
+}
+function pmCSS() {
+  if ($("#pmcss")) return;
+  const st = document.createElement("style");
+  st.id = "pmcss";
+  st.textContent =
+    ".pmtree{font-size:13px;background:#faf9f6;border:1px solid var(--line);border-radius:10px;padding:10px 12px;line-height:1.7}.pmtree b{font-weight:600}.pmtree div{padding-left:16px;color:#3b3d40}.pmtree div small{color:var(--muted)}.pmok{background:#eef5f0;border:1px solid #d6e3d6;border-radius:10px;padding:10px 12px;font-size:13.5px;margin-top:10px}" +
+    ".acts{margin-top:14px;display:flex;flex-direction:column;gap:8px}.acts .btn.pm{display:flex;align-items:center;justify-content:center;gap:8px;padding:11px 14px;font-size:15px;font-weight:600}.acts .row2{display:flex;flex-wrap:wrap;gap:6px}.acts .row2 button{flex:1 1 30%;border:1px solid var(--line2);background:#fff;border-radius:8px;padding:6px 10px;font-size:13px;color:var(--ink);white-space:nowrap}.acts .row2 button:hover{border-color:var(--ink)}" +
+    ".tfq{display:grid;grid-template-columns:1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:4px 0 8px}.tfq div{display:flex;justify-content:space-between;gap:10px;background:#fff;padding:7px 10px;font-size:12.5px}.tfq span{color:var(--muted)}.tfq b{font-weight:600;text-align:right}.tfq small{color:var(--muted);font-weight:400}";
+  document.head.appendChild(st);
+}
+function openPM() {
+  if (!D || !D.plot) return;
+  pmCSS();
+  xpEnsureCSS();
+  const o = pmOpt(), has = !!(D.lots || D.prop), exist = D.F.bygg.some((b) => b.on), dirOK = pmCanDir();
+  let w = $("#pmw");
+  if (!w) {
+    w = document.createElement("div");
+    w.id = "pmw";
+    w.className = "xpw";
+    document.body.appendChild(w);
+    w.addEventListener("click", (e) => e.target === w && !w._busy && (w.hidden = !0));
+  }
+  const ck = (id, on, t) => `<label class="ck"><input type="checkbox" id="${id}" ${on ? "checked" : ""}> ${t}</label>`,
+    tree = () => `<div class="pmtree"><b>📁 ${esc(pmName())}</b>
+      ${o.kart.length || o.foto ? `<div>📁 01 Kart <small>${[...o.kart.map((s) => "1:" + s), o.foto ? "flyfoto" : ""].filter(Boolean).join(", ")}</small></div>` : ""}
+      <div>📁 02 Mulighetsstudie <small>sammendrag (PDF)${D.lots ? ", tomteliste, tomteplan" : ""}, GeoJSON</small></div>
+      ${o.x3d ? `<div>📁 03 3D-modell <small>${esc(XP_PRE[o.pre].t)}: ${esc(XP_PRE[o.pre].s)}</small></div>` : ""}
+      ${exist ? `<div>📁 04 Eksisterende bygg <small>lenker til byggesaksarkiv og tegninger</small></div>` : ""}
+      <div>📄 Lenker.html, LES MEG.txt</div></div>`;
+  w.innerHTML = `<div class="xpd" role="dialog" aria-label="Last ned prosjektmappe"><h3>Last ned prosjektmappe</h3><p class="sub">Alt du trenger for tomta, samlet i én mappe som heter det samme som adressen.</p>
+  <div class="row" id="pmTree">${tree()}</div>
+  <div class="row"><span class="lb">Kart (PDF)</span><div class="cks">${[500, 1000, 2000].map((s) => ck("pmK" + s, o.kart.includes(s), "1:" + s)).join("")}${ck("pmF", o.foto, "Flyfoto 1:1000")}</div></div>
+  <div class="row"><span class="lb">3D-modell</span><div class="cks">${ck("pm3", o.x3d, "Ta med")}</div><div class="seg" id="pmPre" style="margin-top:8px">${Object.entries(XP_PRE).map(([k, p]) => `<button data-v="${k}" class="${o.pre === k ? "on" : ""}">${p.t}</button>`).join("")}</div></div>
+  ${has ? `<div class="row"><span class="lb">Mulighetsstudien</span><div class="cks">${ck("pmS", o.study, "Vis tomter og hus i kart og 3D")}</div></div>` : ""}
+  <div class="row note2" id="pmWhere">${dirOK ? "Første gang velger du hvor mappen skal ligge (f.eks. Dokumenter/Mulighetsstudier). Neste gang lagres den samme sted automatisk." : "Nettleseren lar ikke appen lage mapper direkte. Du får en .zip med hele mappen. Pakk den ut der du vil ha den."}</div>
+  <div class="ft"><span class="prog" id="pmPg"></span><span class="sp"></span>${dirOK ? `<button class="btn" id="pmCh" title="Velg en annen mappe">Bytt sted</button>` : ""}<button class="btn" id="pmX">Avbryt</button><button class="btn dark" id="pmGo">${dirOK ? "Lagre mappe" : "Last ned .zip"}</button></div><div id="pmRes"></div></div>`;
+  w.hidden = !1;
+  const re = () => ($("#pmTree").innerHTML = tree());
+  [500, 1000, 2000].forEach((s) => ($("#pmK" + s).onchange = (e) => ((o.kart = [500, 1000, 2000].filter((x) => (x === s ? e.target.checked : o.kart.includes(x)))), re())));
+  $("#pmF").onchange = (e) => ((o.foto = e.target.checked), re());
+  $("#pm3").onchange = (e) => ((o.x3d = e.target.checked), re());
+  $("#pmS") && ($("#pmS").onchange = (e) => (o.study = e.target.checked));
+  w.querySelectorAll("#pmPre button").forEach((b) => (b.onclick = () => (w.querySelectorAll("#pmPre button").forEach((x) => x.classList.toggle("on", x === b)), (o.pre = b.dataset.v), re())));
+  $("#pmX").onclick = () => !w._busy && (w.hidden = !0);
+  const go = async (force) => {
+    if (w._busy) return;
+    w._busy = !0;
+    const pg = $("#pmPg"), btn = $("#pmGo");
+    btn.disabled = !0;
+    pg.className = "prog";
+    $("#pmRes").innerHTML = "";
+    let dir = null;
+    try {
+      if (dirOK) {
+        try {
+          dir = await pmPickDir(force);
+        } catch (e) {
+          if ("AbortError" === e.name) throw e;
+          dir = null; // f.eks. blokkert i innebygd visning: bruk zip
+        }
+      }
+      const r = await pmBuild(o, (t) => (pg.textContent = t));
+      if (dir) {
+        await pmWrite(dir, r.files, (t) => (pg.textContent = t));
+        pg.textContent = "";
+        $("#pmRes").innerHTML = `<div class="pmok">✓ Lagret ${r.files.length} filer i <b>${esc(dir.name)}/${esc(pmName())}</b></div>`;
+      } else {
+        pg.textContent = "Pakker zip …";
+        const z = await xpZip(r.files), a = document.createElement("a");
+        a.href = URL.createObjectURL(z);
+        a.download = pmName() + ".zip";
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => (URL.revokeObjectURL(a.href), a.remove()), 4e3);
+        pg.textContent = "";
+        $("#pmRes").innerHTML = `<div class="pmok">✓ Lastet ned <b>${esc(pmName())}.zip</b> (${(z.size / 1048576).toFixed(1)} MB) med ${r.files.length} filer. Pakk ut der du vil ha mappen.</div>`;
+      }
+    } catch (e) {
+      pg.className = "prog" + ("AbortError" === e.name ? "" : " err");
+      pg.textContent = "AbortError" === e.name ? "Ingen mappe valgt." : "Klarte ikke å lage mappen: " + e.message;
+    }
+    btn.disabled = !1;
+    w._busy = !1;
+  };
+  $("#pmGo").onclick = () => go(!1);
+  $("#pmCh") && ($("#pmCh").onclick = () => go(!0));
+}
+document.addEventListener("click", (e) => e.target.closest && e.target.closest("[data-pm]") && openPM());
+"loading" !== document.readyState ? pmCSS() : document.addEventListener("DOMContentLoaded", pmCSS);
 
 let R3 = null;
 function init3D() {
