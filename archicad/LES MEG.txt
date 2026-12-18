@@ -1,0 +1,46 @@
+MULIGHETSSTUDIE – ARCHICAD-TILLEGG (Archicad 25–30, også 28 og 30)
+=================================================================
+
+Tillegget henter kartpakken du laster ned fra Mulighetsstudie rett inn i Archicad:
+  • Terreng som redigerbar Archicad-mesh, laget fra høydekurvene (NN2000)
+  • Bygg og tak fra IFC (FKB-bygg med tak tilpasset laserdata)
+  • Eiendomsgrense, naboeiendommer, byggbart areal, tomteforslag, hus, parkering og veier (2D)
+  • Høydekurver hver meter (5 m-kurver på eget lag), kvoter og tomtenavn
+  • Basiskart (FKB) og flyfoto som bilder i riktig posisjon og størrelse
+  • Georeferanse: survey point i ETRS89 / UTM og prosjektets posisjon
+Alt havner på egne lag som starter med «MS».
+
+1. INSTALLER TAPIR (én gang, gratis)
+   Tapir er et åpent Archicad-tillegg (MIT-lisens) som brukes av mange kontorer.
+   Last ned «Tapir Installer» fra
+   https://github.com/ENZYME-APD/tapir-archicad-automation/releases/latest
+   Kjør den. Den finner Archicad-versjonene dine (28, 30 …) og installerer riktig utgave.
+   Windows kan vise «Windows beskyttet PC-en din»: velg «Mer informasjon» → «Kjør likevel».
+
+2. INSTALLER MULIGHETSSTUDIE-SKRIPTET
+   Windows: dobbeltklikk «Installer (Windows).bat».
+   Mac:     dobbeltklikk «Installer (Mac).command» (høyreklikk → Åpne første gang).
+   Eller i Archicad: Tapir Palette → Script Manager → Add scripts… → A script file…
+   og velg tapir/Mulighetsstudie - importer kartpakke.py.
+
+   Vil du at kontoret alltid har nyeste versjon? Legg til GitHub-mappen i stedet:
+   Script Manager → Add scripts… → A GitHub repository…
+     Owner:  Made-Simple-And-Fresh
+     Repo:   mulighetsstudie
+     Folder: archicad/tapir
+   Da oppdateres skriptet automatisk når vi forbedrer det.
+
+3. BRUK
+   a) I Mulighetsstudie: trykk «Last ned prosjektmappe» (ta med 3D-modell) eller «3D-modell».
+      Du får en .zip eller en mappe.
+   b) I Archicad: Tapir Palette → «Mulighetsstudie - importer kartpakke».
+   c) Velg zip-filen (eller mappen) → kryss av det du vil ha → Importer.
+
+TIPS
+   • Høydene er NN2000 (meter over havet). Sett Prosjektnull til havnivå, eller bruk
+     referansenivået «Havnivå» når du leser høyder.
+   • Koordinatene er lokale (rundt tomta) for å unngå store tall. Ekte UTM står i survey point.
+   • IFC-en har også terrenget. Bruker du meshen, kan du skjule IFC-terrenget.
+   • Angre: Rediger → Angre virker per steg.
+
+Laget av Vårdal Arkitekter · https://made-simple-and-fresh.github.io/mulighetsstudie/
