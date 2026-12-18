@@ -7818,7 +7818,7 @@ function paneHTML(r, o, date) {
   return `<header class="ph">
     <h1>${esc(n.adresse ? n.adresse.replace(/,\s*(\d{4})\s+(.+)$/, (m, z, by) => `, ${z} ${PM_TC(by)}`) : (n.kommunenavn ? PM_TC(n.kommunenavn) + " " : "Gnr. ") + n.gnr + "/" + n.bnr)}</h1>
     <p class="pm">${esc(PM_TC(n.kommunenavn))} kommune, gnr. ${n.gnr}/${n.bnr}${n.fnr ? "/" + n.fnr : ""} <a href="https://seeiendom.kartverket.no/eiendom/${esc(n.knr)}/${n.gnr}/${n.bnr}/${n.fnr || 0}/0" target="_blank" rel="noopener">Se eiendom</a> <a href="https://norgeskart.no/#!?project=norgeskart&layers=1002&zoom=17&lat=${Math.round(O[1])}&lon=${Math.round(O[0])}" target="_blank" rel="noopener">Norgeskart</a></p>
-    <div class="acts noprint"><button class="btn dark pm" data-pm title="Kart, sammendrag, 3D-modell og lenker i én mappe">📁 Last ned prosjektmappe</button><div class="row2"><button data-kart>Kart PDF</button><button data-xp>3D-modell</button><button id="bPrint">Skriv ut</button><button id="bLink">Kopier lenke</button><button id="bNew">Ny tomt</button></div></div>
+    <div class="acts noprint"><button class="btn dark pm" data-pm title="Kart, sammendrag, 3D-modell og lenker i én mappe">📁 Last ned prosjektmappe</button><div class="row2"><button data-kart>Kart PDF</button><button data-xp>3D-modell</button><button id="bPrint">Skriv ut</button><button id="bLink">Kopier lenke</button><button id="bNew">Ny tomt</button><button data-acguide>Archicad-tillegg</button></div></div>
   </header>
   <div class="vd ${v.lvl}" id="vd"><span class="dot" aria-hidden="true"></span><div><b>${esc(v.title)}</b>${vShort ? `<p>${esc(vShort)}</p>` : ""}</div></div>
   <button class="hero" data-go="kart"><span class="hn">${fmt(D.bygA)}<small> m²</small></span><span class="hl">kan bebygges${D.lnfA > 20 && !D.dispOnly ? " i " + esc(lcName(D.main ? D.main.name : "byggeformålet")) : ""}</span><span class="hs">Grønt i kartet. Minst ${fm1(p.nabo)} m fra nabogrensen, utenfor byggegrenser og faresoner.</span></button>
@@ -8823,12 +8823,64 @@ async function xpBuild(o, prog) {
     for (let j = 0; j < G.H; j++) for (let i = 0; i < G.W; i++) r.push(`${(G.x0 + (i + 0.5) * G.res).toFixed(2)} ${(G.y1 - (j + 0.5) * G.res).toFixed(2)} ${G.z[j * G.W + i].toFixed(2)}`);
     files.push({ name: base + "terreng_" + G.res + "m_EPSG258" + X.zone + ".xyz", data: r.join("\n") + "\n" });
   }
+  files.push({ name: base + "mulighetsstudie.json", data: xpManifest(X, G, o, L2, C1, SP, files.map((q) => q.name.slice(base.length))) });
   const zs = [];
   SP.forEach((s) => zs.push(s.z));
   files.push({ name: base + "LES MEG.txt", data: xpReadme(X, G, o, { nB: B.list.length, nH: H.length, nT: T.length, nC: C1.length, ortoKilde, files: files.map((q) => q.name.slice(base.length)) }) });
   if (o.raw) return { files, base, stats: { nB: B.list.length, nT: T.length, nH: H.length } };
   P("Pakker zip …");
   return { blob: await xpZip(files), name: nm + " – 3D-modell.zip", X, G, stats: { nB: B.list.length, nT: T.length, nH: H.length } };
+}
+// kartpakke-manifest som Archicad-tillegget (Tapir-skript) leser: alt i lokale meter, høyder NN2000
+function xpManifest(X, G, o, L2, C1, SP, names) {
+  const r3 = (v) => Math.round(v * 1000) / 1000, loc = (p) => [r3(p[0] - X.org[0]), r3(p[1] - X.org[1])],
+    b = X.bb, ins = 0.5, inB = (p) => p[0] > b[0] + ins && p[0] < b[2] - ins && p[1] > b[1] + ins && p[1] < b[3] - ins,
+    zAt = (E, N) => {
+      const z = gz(G, Math.min(b[2] - ins, Math.max(b[0] + ins, E)), Math.min(b[3] - ins, Math.max(b[1] + ins, N)));
+      return isFinite(z) ? r3(z) : 0;
+    };
+  // terreng som Archicad-mesh: ytterkant med høyder hver 10. m + høydekurvene som nivålinjer
+  const out = [], st = 10, x0 = b[0] + ins, y0 = b[1] + ins, x1 = b[2] - ins, y1 = b[3] - ins;
+  for (let x = x0; x < x1; x += st) out.push([x, y0]);
+  for (let y = y0; y < y1; y += st) out.push([x1, y]);
+  for (let x = x1; x > x0; x -= st) out.push([x, y1]);
+  for (let y = y1; y > y0; y -= st) out.push([x0, y]);
+  const sub = [];
+  C1.forEach((c) => {
+    let run = [];
+    const flush = () => (run.length > 1 && sub.push({ z: r3(c.z), major: !!c.idx, pts: rdp(run, 0.3).map(loc) }), (run = []));
+    c.pts.forEach((p) => (inB(p) ? run.push(p) : flush()));
+    flush();
+  });
+  const img = (f) => names.includes(f) && { file: f, x: r3(b[0] - X.org[0]), y: r3(b[1] - X.org[1]), w: X.w, h: X.h },
+    texts = [];
+  (D.lots || []).forEach((l) => {
+    if (!l || !o.study) return;
+    const c = X.A(L(labelPt(l.g)));
+    texts.push({ layer: "TOMTEFORSLAG", x: r3(c[0] - X.org[0]), y: r3(c[1] - X.org[1]), t: `${l.name}\n${fmt(l.area)} m²` });
+  });
+  const cE = (b[0] + b[2]) / 2, cN = (b[1] + b[3]) / 2, ll = X.inv([cE, cN]);
+  return JSON.stringify({
+    format: "mulighetsstudie-kartpakke",
+    version: 1,
+    name: pmName(),
+    adresse: D.p.adresse || "",
+    kommune: PM_TC(D.p.kommunenavn),
+    gnr: D.p.gnr,
+    bnr: D.p.bnr,
+    fnr: D.p.fnr || 0,
+    laget: new Date().toISOString(),
+    crs: { epsg: X.epsg, zone: X.zone, name: `ETRS89 / UTM zone ${X.zone}N`, vertical: "NN2000" },
+    origin: { E: X.org[0], N: X.org[1], local: !!o.local },
+    center: { E: r3(cE), N: r3(cN), lon: ll[0], lat: ll[1], z: zAt(cE, cN) },
+    bbox: [...loc([b[0], b[1]]), ...loc([b[2], b[3]])],
+    files: { ifc: names.find((n) => /\.ifc$/i.test(n)) || null, dxf2d: names.find((n) => /2D-kart\.dxf$/i.test(n)) || null },
+    images: [img("kart/basiskart_fkb.png") && { ...img("kart/basiskart_fkb.png"), name: "Basiskart FKB" }, img("kart/flyfoto.jpg") && { ...img("kart/flyfoto.jpg"), name: "Flyfoto" }].filter(Boolean),
+    terrain: { outline: out.map((p) => [...loc(p), zAt(p[0], p[1])]), sublines: sub },
+    lines: L2.map((l) => ({ layer: l.layer, closed: !!l.closed, pts: l.pts.map(loc) })),
+    spots: SP.map((s) => ({ x: r3(s.E - X.org[0]), y: r3(s.N - X.org[1]), z: r3(s.z), t: (s.pre || "+") + s.z.toFixed(2) })),
+    texts,
+  });
 }
 function xpReadme(X, G, o, s) {
   const lok = o.local;
@@ -8913,6 +8965,7 @@ function openXP() {
   <div class="row"><span class="lb">Ta med</span><div class="cks"><label class="ck"><input type="checkbox" id="xpTr" ${o.trees ? "checked" : ""}> Trær</label>${has ? `<label class="ck"><input type="checkbox" id="xpSt" ${o.study ? "checked" : ""}> Mulighetsstudien (tomter og hus)</label>` : ""}</div></div>
   <div class="row"><span class="lb">Koordinater</span><div class="seg" id="xpLoc"><button data-v="1" class="${o.local ? "on" : ""}">Lokalt nullpunkt</button><button data-v="0" class="${o.local ? "" : "on"}">Ekte UTM</button></div> <select id="xpZ" style="margin-left:8px;font:inherit;font-size:13px;border:1px solid var(--line2);border-radius:7px;padding:5px 6px">${[32, 33, 35].map((z) => `<option value="${z}" ${o.zone === z ? "selected" : ""}>UTM ${z}</option>`).join("")}</select>
   <div class="note2">Lokalt nullpunkt er anbefalt for Archicad (som Norkart): små tall, ingen presisjonsproblemer. Høyder er alltid NN2000.</div></div>
+  <div class="row note2">Archicad 28 og 30: zip-filen er også en kartpakke for <a href="${AC_PLUGIN}" download>Archicad-tillegget</a>, som henter terreng (mesh), bygg, tomt, koter og kart rett inn. <a href="#" data-acguide>Slik installerer du</a></div>
   <div class="ft"><span class="prog" id="xpPg"></span><span class="sp"></span><button class="btn" id="xpX">Avbryt</button><button class="btn dark" id="xpGo">Last ned .zip</button></div></div>`;
   w.hidden = !1;
   const seg = (id, fn) => w.querySelectorAll("#" + id + " button").forEach((b) => (b.onclick = () => { w.querySelectorAll("#" + id + " button").forEach((x) => x.classList.toggle("on", x === b)); fn(b.dataset.v); $("#xpSz").textContent = xpSize(o); }));
@@ -9243,6 +9296,33 @@ document.addEventListener("click", (e) => {
 });
 
 
+// ===== Archicad-tillegg (Tapir-skript) =====
+const AC_PLUGIN = "archicad/Mulighetsstudie-Archicad-tillegg.zip";
+function openACGuide() {
+  xpEnsureCSS();
+  let w = $("#acw");
+  if (!w) {
+    w = document.createElement("div");
+    w.id = "acw";
+    w.className = "xpw";
+    document.body.appendChild(w);
+    w.addEventListener("click", (e) => e.target === w && (w.hidden = !0));
+  }
+  w.innerHTML = `<div class="xpd" role="dialog" aria-label="Archicad-tillegg"><h3>Archicad-tillegg</h3><p class="sub">Henter kartpakken fra Mulighetsstudie rett inn i Archicad 25 til 30 (også 28 og 30), med terreng, bygg, tomt, tomter, koter og kart i riktig posisjon på egne «MS»-lag.</p>
+  <ol style="margin:0 0 0 18px;padding:0;font-size:14px;line-height:1.55">
+    <li style="margin-bottom:8px"><b>Installer Tapir</b> (gratis, én gang). <a href="https://github.com/ENZYME-APD/tapir-archicad-automation/releases/latest" target="_blank" rel="noopener">Last ned Tapir Installer</a>, kjør den, og den legger seg inn i alle Archicad-versjonene dine.</li>
+    <li style="margin-bottom:8px"><b>Installer Mulighetsstudie-skriptet.</b> <a href="${AC_PLUGIN}" download>Last ned Archicad-tillegget</a>, pakk ut og dobbeltklikk <i>Installer (Windows).bat</i> eller <i>Installer (Mac).command</i>.<br><span class="note2">Hele kontoret med automatiske oppdateringer: i Tapir Palette → Script Manager → Add scripts → A GitHub repository: <code>Made-Simple-And-Fresh</code> / <code>mulighetsstudie</code> / mappe <code>archicad/tapir</code>.</span></li>
+    <li style="margin-bottom:8px"><b>Last ned kartpakken</b> her i appen: Prosjektmappe (med 3D-modell) eller 3D-modell.</li>
+    <li><b>Importer i Archicad:</b> Tapir Palette → <i>Mulighetsstudie - importer kartpakke</i> → velg zip-filen eller mappen → Importer.</li>
+  </ol>
+  <div class="ft"><span class="sp"></span><a class="btn" href="${AC_PLUGIN}" download>Last ned tillegget</a><button class="btn dark" id="acX">Lukk</button></div></div>`;
+  w.hidden = !1;
+  $("#acX").onclick = () => (w.hidden = !0);
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest && e.target.closest("[data-acguide]");
+  a && (e.preventDefault(), openACGuide());
+});
 // ===== Prosjektmappe: alt samlet i én mappe som heter det samme som adressen =====
 const PM_TC = (s) => String(s || "").toLowerCase().replace(/(^|[\s-])\S/g, (c) => c.toUpperCase());
 function pmName() {
@@ -9529,7 +9609,7 @@ function openPM() {
     tree = () => `<div class="pmtree"><b>📁 ${esc(pmName())}</b>
       ${o.kart.length || o.foto ? `<div>📁 01 Kart <small>${[...o.kart.map((s) => "1:" + s), o.foto ? "flyfoto" : ""].filter(Boolean).join(", ")}</small></div>` : ""}
       <div>📁 02 Mulighetsstudie <small>sammendrag (PDF)${D.lots ? ", tomteliste, tomteplan" : ""}, GeoJSON</small></div>
-      ${o.x3d ? `<div>📁 03 3D-modell <small>${esc(XP_PRE[o.pre].t)}: ${esc(XP_PRE[o.pre].s)}</small></div>` : ""}
+      ${o.x3d ? `<div>📁 03 3D-modell <small>${esc(XP_PRE[o.pre].t)}: ${esc(XP_PRE[o.pre].s)} + kartpakke for Archicad-tillegget</small></div>` : ""}
       ${exist ? `<div>📁 04 Eksisterende bygg <small>lenker til byggesaksarkiv og tegninger</small></div>` : ""}
       <div>📄 Lenker.html, LES MEG.txt</div></div>`;
   w.innerHTML = `<div class="xpd" role="dialog" aria-label="Last ned prosjektmappe"><h3>Last ned prosjektmappe</h3><p class="sub">Alt du trenger for tomta, samlet i én mappe som heter det samme som adressen.</p>
@@ -9537,8 +9617,9 @@ function openPM() {
   <div class="row"><span class="lb">Kart (PDF)</span><div class="cks">${[500, 1000, 2000].map((s) => ck("pmK" + s, o.kart.includes(s), "1:" + s)).join("")}${ck("pmF", o.foto, "Flyfoto 1:1000")}</div></div>
   <div class="row"><span class="lb">3D-modell</span><div class="cks">${ck("pm3", o.x3d, "Ta med")}</div><div class="seg" id="pmPre" style="margin-top:8px">${Object.entries(XP_PRE).map(([k, p]) => `<button data-v="${k}" class="${o.pre === k ? "on" : ""}">${p.t}</button>`).join("")}</div></div>
   ${has ? `<div class="row"><span class="lb">Mulighetsstudien</span><div class="cks">${ck("pmS", o.study, "Vis tomter og hus i kart og 3D")}</div></div>` : ""}
+  <div class="row acrow"><span class="lb">Archicad 28 og 30</span><div class="note2" style="margin:0">Med 3D-modell får mappen en kartpakke som <b>Archicad-tillegget</b> henter rett inn: terreng som mesh, bygg, tomt, tomter, koter og kart på egne lag. <a href="${AC_PLUGIN}" download>Last ned Archicad-tillegget</a> (én gang) · <a href="#" data-acguide>Slik installerer du</a></div></div>
   <div class="row note2" id="pmWhere">${dirOK ? "Første gang velger du hvor mappen skal ligge (f.eks. Dokumenter/Mulighetsstudier). Neste gang lagres den samme sted automatisk." : "Nettleseren lar ikke appen lage mapper direkte. Du får en .zip med hele mappen. Pakk den ut der du vil ha den."}</div>
-  <div class="ft"><span class="prog" id="pmPg"></span><span class="sp"></span>${dirOK ? `<button class="btn" id="pmCh" title="Velg en annen mappe">Bytt sted</button>` : ""}<button class="btn" id="pmX">Avbryt</button><button class="btn dark" id="pmGo">${dirOK ? "Lagre mappe" : "Last ned .zip"}</button></div><div id="pmRes"></div></div>`;
+  <div class="ft"><span class="prog" id="pmPg"></span><span class="sp"></span>${dirOK ? `<button class="btn" id="pmCh" title="Velg en annen mappe">Bytt sted</button><button class="btn" id="pmZ" title="Hele mappen som én .zip-fil">Last ned .zip</button>` : ""}<button class="btn" id="pmX">Avbryt</button><button class="btn dark" id="pmGo">${dirOK ? "Lagre mappe" : "Last ned .zip"}</button></div><div id="pmRes"></div></div>`;
   w.hidden = !1;
   const re = () => ($("#pmTree").innerHTML = tree());
   [500, 1000, 2000].forEach((s) => ($("#pmK" + s).onchange = (e) => ((o.kart = [500, 1000, 2000].filter((x) => (x === s ? e.target.checked : o.kart.includes(x)))), re())));
@@ -9547,7 +9628,7 @@ function openPM() {
   $("#pmS") && ($("#pmS").onchange = (e) => (o.study = e.target.checked));
   w.querySelectorAll("#pmPre button").forEach((b) => (b.onclick = () => (w.querySelectorAll("#pmPre button").forEach((x) => x.classList.toggle("on", x === b)), (o.pre = b.dataset.v), re())));
   $("#pmX").onclick = () => !w._busy && (w.hidden = !0);
-  const go = async (force) => {
+  const go = async (force, zipOnly) => {
     if (w._busy) return;
     w._busy = !0;
     const pg = $("#pmPg"), btn = $("#pmGo");
@@ -9556,7 +9637,7 @@ function openPM() {
     $("#pmRes").innerHTML = "";
     let dir = null;
     try {
-      if (dirOK) {
+      if (dirOK && !zipOnly) {
         try {
           dir = await pmPickDir(force);
         } catch (e) {
@@ -9589,6 +9670,7 @@ function openPM() {
   };
   $("#pmGo").onclick = () => go(!1);
   $("#pmCh") && ($("#pmCh").onclick = () => go(!0));
+  $("#pmZ") && ($("#pmZ").onclick = () => go(!1, !0));
 }
 document.addEventListener("click", (e) => e.target.closest && e.target.closest("[data-pm]") && openPM());
 "loading" !== document.readyState ? pmCSS() : document.addEventListener("DOMContentLoaded", pmCSS);
@@ -9886,3 +9968,25 @@ function init3D() {
       "blocked" !== NET.mode &&
       run({ knr: e[1], gnr: +e[2], bnr: +e[3], fnr: e[4] ? +e[4] : 0 });
   })());
+
+// ===== installer som app (PWA) =====
+(() => {
+  const ok = "serviceWorker" in navigator && window.self === window.top && /^(https:|http:\/\/localhost)/.test(location.href);
+  ok && navigator.serviceWorker.register("sw.js").catch(() => {});
+  let ev = null;
+  const btn = () => document.getElementById("bInstall"),
+    standalone = () => matchMedia("(display-mode: standalone)").matches || matchMedia("(display-mode: window-controls-overlay)").matches;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    ev = e;
+    btn() && !standalone() && (btn().hidden = !1);
+  });
+  window.addEventListener("appinstalled", () => (btn() && (btn().hidden = !0), toast && toast("Mulighetsstudie er installert. Du finner den i Start-menyen og på skrivebordet.")));
+  document.addEventListener("click", async (e) => {
+    if (!e.target.closest || !e.target.closest("#bInstall") || !ev) return;
+    ev.prompt();
+    const r = await ev.userChoice;
+    "accepted" === r.outcome && (btn().hidden = !0);
+    ev = null;
+  });
+})();

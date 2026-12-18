@@ -1,0 +1,21 @@
+{
+  "name": "Mulighetsstudie – Vårdal Arkitekter",
+  "short_name": "Mulighetsstudie",
+  "description": "Hva kan bygges på tomten? Byggbart areal, regler, Testfit, 3D, kart i målestokk og prosjektmappe.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#f7f6f3",
+  "theme_color": "#2e4a40",
+  "lang": "no",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Ny tomt", "url": "./", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
+  ]
+}
