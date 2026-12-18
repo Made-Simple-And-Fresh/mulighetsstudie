@@ -9342,7 +9342,7 @@ async function pmSummary() {
   text("MULIGHETSSTUDIE", M, y, 8, !0, "#6d6f72");
   text("VÅRDAL ARKITEKTER", W - M - 40, y, 8, !0, "#2e4a40");
   y += 9;
-  text(p.adresse || `Gnr. ${p.gnr}/${p.bnr}`, M, y, 17, !0);
+  text(pmName(), M, y, 17, !0);
   y += 6;
   text(`${PM_TC(p.kommunenavn)} kommune · gnr. ${p.gnr} bnr. ${p.bnr}${p.fnr ? " fnr. " + p.fnr : ""} · laget ${new Date().toLocaleDateString("no-NO")}`, M, y, 9, !1, "#4a4d50");
   y += 5;
