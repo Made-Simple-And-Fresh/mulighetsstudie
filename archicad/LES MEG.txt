@@ -5,12 +5,13 @@ Tillegget henter kartpakken du laster ned fra Mulighetsstudie rett inn i Archica
   • Terreng som redigerbar Archicad-mesh, rett fra høydemodellen (NN2000)
   • Solide veier, innkjøringer og jernbane fra kommunens kart (FKB), og egne veier fra studien
   • Bygg med tak som Morph (FKB-omriss, tak tilpasset laserdata) og husforslag fra studien
-  • Trær som Archicad-objekter i riktig høyde og kronebredde (du velger tre-objekt i listen)
+  • Trær som Archicad-objekter i riktig høyde og kronebredde (du velger tre-objekt i listen, ellers enkle Morph-trær)
+  • Støttemurer, murer, hekker, gjerder og master/lysmaster fra kommunens kart (FKB), med høyder fra terreng og laser
   • Eiendomsgrense, naboeiendommer, byggbart areal, tomteforslag og parkering (2D)
   • Høydekurver hver meter (5 m-kurver på eget lag), kvoter og tomtenavn
   • Basiskart (FKB) og flyfoto som bilder i riktig posisjon og størrelse
   • Georeferanse: survey point i ETRS89 / UTM og prosjektets posisjon
-Hver ting havner på sitt eget lag som starter med «MS» (MS Terreng, MS Vei, MS Bygg, MS Trær …), så du kan skru dem av og på.
+Hver ting havner på sitt eget lag som starter med «MS» (MS Terreng, MS Vei, MS Bygg, MS Trær, MS Støttemur, MS Hekk, MS Master og lysmaster …), så du kan skru dem av og på.
 
 1. INSTALLER TAPIR (én gang, gratis)
    Tapir er et åpent Archicad-tillegg (MIT-lisens) som brukes av mange kontorer.
