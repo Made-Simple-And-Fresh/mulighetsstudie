@@ -8823,7 +8823,12 @@ async function xpBuild(o, prog) {
     for (let j = 0; j < G.H; j++) for (let i = 0; i < G.W; i++) r.push(`${(G.x0 + (i + 0.5) * G.res).toFixed(2)} ${(G.y1 - (j + 0.5) * G.res).toFixed(2)} ${G.z[j * G.W + i].toFixed(2)}`);
     files.push({ name: base + "terreng_" + G.res + "m_EPSG258" + X.zone + ".xyz", data: r.join("\n") + "\n" });
   }
-  files.push({ name: base + "mulighetsstudie.json", data: xpManifest(X, G, o, L2, C1, SP, files.map((q) => q.name.slice(base.length))) });
+  P("Henter veiflater fra kommunens kartgrunnlag …");
+  let SF = [];
+  try {
+    SF = await xpSurfaces(X, G, L2);
+  } catch (e) {}
+  files.push({ name: base + "mulighetsstudie.json", data: xpManifest(X, G, o, L2, C1, SP, files.map((q) => q.name.slice(base.length)), { B: B.list, H, T: T.length ? T : xpTrees(X, G, B.list.concat(H)), SF }) });
   const zs = [];
   SP.forEach((s) => zs.push(s.z));
   files.push({ name: base + "LES MEG.txt", data: xpReadme(X, G, o, { nB: B.list.length, nH: H.length, nT: T.length, nC: C1.length, ortoKilde, files: files.map((q) => q.name.slice(base.length)) }) });
@@ -8831,8 +8836,67 @@ async function xpBuild(o, prog) {
   P("Pakker zip …");
   return { blob: await xpZip(files), name: nm + " – 3D-modell.zip", X, G, stats: { nB: B.list.length, nT: T.length, nH: H.length } };
 }
+// Veiflater (FKB «veg») og jernbane som polygoner med høyder fra terrenget, for solide veier i Archicad.
+// Masken deles i ruter på 24 m så et veinett aldri kan lukke inn et helt kvartal.
+async function xpSurfaces(X, G, L2) {
+  const out = [], b = X.bb,
+    cs = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map((p) => proj4(X.epsg, "EPSG:25833", p)),
+    b33 = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))],
+    zAt = (E, N) => {
+      const z = gz(G, Math.min(b[2] - 0.3, Math.max(b[0] + 0.3, E)), Math.min(b[3] - 0.3, Math.max(b[1] + 0.3, N)));
+      return isFinite(z) ? z : 0;
+    },
+    dens = (ring, st) => {
+      const r = [];
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], c = ring[(i + 1) % ring.length], d = Math.hypot(c[0] - a[0], c[1] - a[1]), n = Math.max(1, Math.ceil(d / st));
+        for (let k = 0; k < n; k++) r.push([a[0] + ((c[0] - a[0]) * k) / n, a[1] + ((c[1] - a[1]) * k) / n]);
+      }
+      return r;
+    },
+    inBox = (p) => p[0] > b[0] + 0.3 && p[0] < b[2] - 0.3 && p[1] > b[1] + 0.3 && p[1] < b[3] - 0.3,
+    add = (layer, ringXY) => {
+      let r = ringXY.filter((p, i, a) => i === 0 || Math.hypot(p[0] - a[i - 1][0], p[1] - a[i - 1][1]) > 0.05);
+      if (r.length > 2 && Math.hypot(r[0][0] - r[r.length - 1][0], r[0][1] - r[r.length - 1][1]) < 0.05) r.pop();
+      if (r.length < 3 || !r.every(inBox)) {
+        // klipp mot kartutsnittet
+        try {
+          const g = turf.intersect(turf.polygon([[...r, r[0]]]), turf.bboxPolygon([b[0] + 0.3, b[1] + 0.3, b[2] - 0.3, b[3] - 0.3]));
+          if (!g) return;
+          (g.geometry.type === "Polygon" ? [g.geometry.coordinates] : g.geometry.coordinates).forEach((pc) => add(layer, pc[0].slice(0, -1)));
+        } catch (e) {}
+        return;
+      }
+      let A = 0;
+      for (let i = 0; i < r.length; i++) A += r[i][0] * r[(i + 1) % r.length][1] - r[(i + 1) % r.length][0] * r[i][1];
+      if (Math.abs(A) / 2 < 4) return;
+      A < 0 && r.reverse();
+      out.push({ layer, pts: dens(r, 2).map((p) => [p[0], p[1], zAt(p[0], p[1])]) });
+    };
+  for (const [lay, name] of [["veg", "VEI"], ["bane", "BANE"]]) {
+    let mk;
+    try {
+      mk = await fkbMask(lay, b33, 0.25);
+    } catch (e) {
+      continue;
+    }
+    const T = 96; // 24 m-ruter
+    for (let ty = 0; ty < mk.H; ty += T)
+      for (let tx = 0; tx < mk.W; tx += T) {
+        const w = Math.min(T, mk.W - tx), h = Math.min(T, mk.H - ty), M = new Uint8Array(w * h);
+        let any = 0;
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) (M[j * w + i] = mk.M[(ty + j) * mk.W + tx + i]) && (any = 1);
+        if (!any) continue;
+        maskPolys({ W: w, H: h, res: mk.res, x0: mk.x0 + tx * mk.res, y1: mk.y1 - ty * mk.res, M }, 3, 0.25).forEach((q) => add(name, rings(q.g)[0][0].slice(0, -1).map(X.Wg)));
+      }
+  }
+  // egne veier, innkjøringer og parkering fra mulighetsstudien
+  L2.forEach((l) => l.closed && ["VEI_TEGNET", "INNKJORING", "PARKERING"].includes(l.layer) && add("NY_VEI", l.pts.slice(0, l.pts[0][0] === l.pts[l.pts.length - 1][0] && l.pts[0][1] === l.pts[l.pts.length - 1][1] ? -1 : undefined)));
+  return out;
+}
 // kartpakke-manifest som Archicad-tillegget (Tapir-skript) leser: alt i lokale meter, høyder NN2000
-function xpManifest(X, G, o, L2, C1, SP, names) {
+function xpManifest(X, G, o, L2, C1, SP, names, E3) {
+  E3 = E3 || { B: [], H: [], T: [], SF: [] };
   const r3 = (v) => Math.round(v * 1000) / 1000, loc = (p) => [r3(p[0] - X.org[0]), r3(p[1] - X.org[1])],
     b = X.bb, ins = 0.5, inB = (p) => p[0] > b[0] + ins && p[0] < b[2] - ins && p[1] > b[1] + ins && p[1] < b[3] - ins,
     zAt = (E, N) => {
@@ -8845,6 +8909,13 @@ function xpManifest(X, G, o, L2, C1, SP, names) {
   for (let y = y0; y < y1; y += st) out.push([x1, y]);
   for (let x = x1; x > x0; x -= st) out.push([x, y1]);
   for (let y = y1; y > y0; y -= st) out.push([x0, y]);
+  // terreng direkte fra høydemodellen (DTM): rader med punkter, så veier og bygg treffer samme høyde
+  const span = Math.max(x1 - x0, y1 - y0), gs = Math.max(2, Math.ceil(span / 110)), rows = [];
+  for (let y = y0 + gs / 2; y < y1; y += gs) {
+    const r = [];
+    for (let x = x0 + gs / 2; x < x1; x += gs) r.push([...loc([x, y]), zAt(x, y)]);
+    r.length > 1 && rows.push(r);
+  }
   const sub = [];
   C1.forEach((c) => {
     let run = [];
@@ -8862,7 +8933,7 @@ function xpManifest(X, G, o, L2, C1, SP, names) {
   const cE = (b[0] + b[2]) / 2, cN = (b[1] + b[3]) / 2, ll = X.inv([cE, cN]);
   return JSON.stringify({
     format: "mulighetsstudie-kartpakke",
-    version: 1,
+    version: 2,
     name: pmName(),
     adresse: D.p.adresse || "",
     kommune: PM_TC(D.p.kommunenavn),
@@ -8876,7 +8947,11 @@ function xpManifest(X, G, o, L2, C1, SP, names) {
     bbox: [...loc([b[0], b[1]]), ...loc([b[2], b[3]])],
     files: { ifc: names.find((n) => /\.ifc$/i.test(n)) || null, dxf2d: names.find((n) => /2D-kart\.dxf$/i.test(n)) || null },
     images: [img("kart/basiskart_fkb.png") && { ...img("kart/basiskart_fkb.png"), name: "Basiskart FKB" }, img("kart/flyfoto.jpg") && { ...img("kart/flyfoto.jpg"), name: "Flyfoto" }].filter(Boolean),
-    terrain: { outline: out.map((p) => [...loc(p), zAt(p[0], p[1])]), sublines: sub },
+    terrain: { outline: out.map((p) => [...loc(p), zAt(p[0], p[1])]), sublines: sub, rows, step: gs },
+    buildings: [...E3.B.map((m) => ({ layer: "bygg_tomt" === m.kind ? "BYGG_TOMT_3D" : "BYGG_3D", name: m.name, V: m.V.map((v) => [...loc(v), r3(v[2])]), F: m.F })),
+      ...(o.study ? E3.H : []).map((m) => ({ layer: "garasje" === m.kind ? "GARASJE_3D" : "HUSFORSLAG_3D", name: m.name, V: m.V.map((v) => [...loc(v), r3(v[2])]), F: m.F }))],
+    trees: E3.T.filter((t) => inB([t.x, t.y])).map((t) => ({ x: r3(t.x - X.org[0]), y: r3(t.y - X.org[1]), z: r3(t.z), h: Math.round(t.h * 10) / 10, d: Math.round(2 * t.r * 10) / 10 })),
+    surfaces: E3.SF.map((f) => ({ layer: f.layer, pts: f.pts.map((p) => [...loc(p), r3(p[2])]) })),
     lines: L2.map((l) => ({ layer: l.layer, closed: !!l.closed, pts: l.pts.map(loc) })),
     spots: SP.map((s) => ({ x: r3(s.E - X.org[0]), y: r3(s.N - X.org[1]), z: r3(s.z), t: (s.pre || "+") + s.z.toFixed(2) })),
     texts,
@@ -8965,7 +9040,7 @@ function openXP() {
   <div class="row"><span class="lb">Ta med</span><div class="cks"><label class="ck"><input type="checkbox" id="xpTr" ${o.trees ? "checked" : ""}> Trær</label>${has ? `<label class="ck"><input type="checkbox" id="xpSt" ${o.study ? "checked" : ""}> Mulighetsstudien (tomter og hus)</label>` : ""}</div></div>
   <div class="row"><span class="lb">Koordinater</span><div class="seg" id="xpLoc"><button data-v="1" class="${o.local ? "on" : ""}">Lokalt nullpunkt</button><button data-v="0" class="${o.local ? "" : "on"}">Ekte UTM</button></div> <select id="xpZ" style="margin-left:8px;font:inherit;font-size:13px;border:1px solid var(--line2);border-radius:7px;padding:5px 6px">${[32, 33, 35].map((z) => `<option value="${z}" ${o.zone === z ? "selected" : ""}>UTM ${z}</option>`).join("")}</select>
   <div class="note2">Lokalt nullpunkt er anbefalt for Archicad (som Norkart): små tall, ingen presisjonsproblemer. Høyder er alltid NN2000.</div></div>
-  <div class="row note2">Archicad 28 og 30: zip-filen er også en kartpakke for <a href="${AC_PLUGIN}" download>Archicad-tillegget</a>, som henter terreng (mesh), bygg, tomt, koter og kart rett inn. <a href="#" data-acguide>Slik installerer du</a></div>
+  <div class="row note2">Archicad 28 og 30: zip-filen er også en kartpakke for <a href="${AC_PLUGIN}" download>Archicad-tillegget</a>, som henter terreng, solide veier, bygg, trær, tomt, koter og kart rett inn, hver ting på eget lag. <a href="#" data-acguide>Slik installerer du</a></div>
   <div class="ft"><span class="prog" id="xpPg"></span><span class="sp"></span><button class="btn" id="xpX">Avbryt</button><button class="btn dark" id="xpGo">Last ned .zip</button></div></div>`;
   w.hidden = !1;
   const seg = (id, fn) => w.querySelectorAll("#" + id + " button").forEach((b) => (b.onclick = () => { w.querySelectorAll("#" + id + " button").forEach((x) => x.classList.toggle("on", x === b)); fn(b.dataset.v); $("#xpSz").textContent = xpSize(o); }));
@@ -9308,7 +9383,7 @@ function openACGuide() {
     document.body.appendChild(w);
     w.addEventListener("click", (e) => e.target === w && (w.hidden = !0));
   }
-  w.innerHTML = `<div class="xpd" role="dialog" aria-label="Archicad-tillegg"><h3>Archicad-tillegg</h3><p class="sub">Henter kartpakken fra Mulighetsstudie rett inn i Archicad 25 til 30 (også 28 og 30), med terreng, bygg, tomt, tomter, koter og kart i riktig posisjon på egne «MS»-lag.</p>
+  w.innerHTML = `<div class="xpd" role="dialog" aria-label="Archicad-tillegg"><h3>Archicad-tillegg</h3><p class="sub">Henter kartpakken fra Mulighetsstudie rett inn i Archicad 25 til 30 (også 28 og 30), med terreng, solide veier og innkjøringer, bygg med tak, trær som Archicad-objekter, tomt, tomter, koter og kart i riktig posisjon, hver ting på sitt eget «MS»-lag så du kan skru av og på.</p>
   <ol style="margin:0 0 0 18px;padding:0;font-size:14px;line-height:1.55">
     <li style="margin-bottom:8px"><b>Installer Tapir</b> (gratis, én gang). <a href="https://github.com/ENZYME-APD/tapir-archicad-automation/releases/latest" target="_blank" rel="noopener">Last ned Tapir Installer</a>, kjør den, og den legger seg inn i alle Archicad-versjonene dine.</li>
     <li style="margin-bottom:8px"><b>Installer Mulighetsstudie-skriptet.</b> <a href="${AC_PLUGIN}" download>Last ned Archicad-tillegget</a>, pakk ut og dobbeltklikk <i>Installer (Windows).bat</i> eller <i>Installer (Mac).command</i>.<br><span class="note2">Hele kontoret med automatiske oppdateringer: i Tapir Palette → Script Manager → Add scripts → A GitHub repository: <code>Made-Simple-And-Fresh</code> / <code>mulighetsstudie</code> / mappe <code>archicad/tapir</code>.</span></li>
@@ -9617,7 +9692,7 @@ function openPM() {
   <div class="row"><span class="lb">Kart (PDF)</span><div class="cks">${[500, 1000, 2000].map((s) => ck("pmK" + s, o.kart.includes(s), "1:" + s)).join("")}${ck("pmF", o.foto, "Flyfoto 1:1000")}</div></div>
   <div class="row"><span class="lb">3D-modell</span><div class="cks">${ck("pm3", o.x3d, "Ta med")}</div><div class="seg" id="pmPre" style="margin-top:8px">${Object.entries(XP_PRE).map(([k, p]) => `<button data-v="${k}" class="${o.pre === k ? "on" : ""}">${p.t}</button>`).join("")}</div></div>
   ${has ? `<div class="row"><span class="lb">Mulighetsstudien</span><div class="cks">${ck("pmS", o.study, "Vis tomter og hus i kart og 3D")}</div></div>` : ""}
-  <div class="row acrow"><span class="lb">Archicad 28 og 30</span><div class="note2" style="margin:0">Med 3D-modell får mappen en kartpakke som <b>Archicad-tillegget</b> henter rett inn: terreng som mesh, bygg, tomt, tomter, koter og kart på egne lag. <a href="${AC_PLUGIN}" download>Last ned Archicad-tillegget</a> (én gang) · <a href="#" data-acguide>Slik installerer du</a></div></div>
+  <div class="row acrow"><span class="lb">Archicad 28 og 30</span><div class="note2" style="margin:0">Med 3D-modell får mappen en kartpakke som <b>Archicad-tillegget</b> henter rett inn: terreng som mesh, solide veier og innkjøringer, bygg med tak, husforslag, trær som Archicad-objekter, tomt, tomter, koter og kart, hver ting på sitt eget lag. <a href="${AC_PLUGIN}" download>Last ned Archicad-tillegget</a> (én gang) · <a href="#" data-acguide>Slik installerer du</a></div></div>
   <div class="row note2" id="pmWhere">${dirOK ? "Første gang velger du hvor mappen skal ligge (f.eks. Dokumenter/Mulighetsstudier). Neste gang lagres den samme sted automatisk." : "Nettleseren lar ikke appen lage mapper direkte. Du får en .zip med hele mappen. Pakk den ut der du vil ha den."}</div>
   <div class="ft"><span class="prog" id="pmPg"></span><span class="sp"></span>${dirOK ? `<button class="btn" id="pmCh" title="Velg en annen mappe">Bytt sted</button><button class="btn" id="pmZ" title="Hele mappen som én .zip-fil">Last ned .zip</button>` : ""}<button class="btn" id="pmX">Avbryt</button><button class="btn dark" id="pmGo">${dirOK ? "Lagre mappe" : "Last ned .zip"}</button></div><div id="pmRes"></div></div>`;
   w.hidden = !1;
