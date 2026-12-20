@@ -1054,8 +1054,25 @@ function view(e) {
 }
 let D = null,
   JOB = 0;
+async function adrTeigCheck(e) {
+  // Adresseregisteret kan peke på en annen matrikkelenhet enn den adressepunktet faktisk står på
+  // (f.eks. etter fradeling). Da bruker vi teigen under adressepunktet.
+  if (!(e.lat && e.lon) || e.noFix) return e;
+  try {
+    const r = await getJSON(`https://api.kartverket.no/eiendom/v1/punkt?nord=${e.lat}&ost=${e.lon}&koordsys=4258&radius=1`);
+    const h = ((r && (r.eiendom || r.features || r)) || []), f = Array.isArray(h) ? h[0] : null, q = f && (f.properties || f);
+    if (q && q.gardsnummer && (+q.gardsnummer !== +e.gnr || +q.bruksnummer !== +e.bnr) && (q.meterFraPunkt || 0) < 1) {
+      const was = `${e.gnr}/${e.bnr}`;
+      e = Object.assign({}, e, { gnr: +q.gardsnummer, bnr: +q.bruksnummer, fnr: +q.festenummer || 0, adrFix: was });
+    }
+  } catch (x) {}
+  return e;
+}
 async function run(e) {
   const t = ++JOB;
+  e = await adrTeigCheck(e);
+  if (t !== JOB) return;
+  e.adrFix && setTimeout(() => toast(`Adressen er koblet til ${e.adrFix} i matrikkelen, men huset står på ${e.gnr}/${e.bnr}. Viser ${e.gnr}/${e.bnr}.`, 9e3), 400);
   (view("progress"), stepUI());
   try {
     history.replaceState(
@@ -2278,6 +2295,25 @@ function rfSolid(P, fr, mod, e, s, gz, V, Fw, Fr) {
   });
 }
 const RF_NAME = { flat: "flatt tak", saltak: "saltak", saltak2: "saltak", valm: "valmtak", pultN: "pulttak", pultS: "pulttak", pultØ: "pulttak", pultV: "pulttak" };
+const RF_PEN = { flat: 0, saltak: 0.04, saltak2: 0.04, valm: 0.06, pultN: 0.06, pultS: 0.06, pultØ: 0.06, pultV: 0.06 };
+// flere varianter: valmtak der endene er brattere/slakere enn langsidene, og saltak med forskjøvet møne
+[0.4, 0.6, 1.6, 2.5, 4].forEach((k) => {
+  RF_MODELS["valm_" + k] = { pl: (L, W) => [[k, 0, 0], [-k, 0, k * L], [0, 1, 0], [0, -1, W]], D: (a, b, L, W) => Math.min(k * a, k * (L - a), b, W - b) };
+  RF_NAME["valm_" + k] = "valmtak";
+  RF_PEN["valm_" + k] = 0.07;
+});
+[0.6, 1.6].forEach((k) => {
+  RF_MODELS["saltakA_" + k] = { pl: (L, W) => [[0, 1, 0], [0, -k, k * W]], D: (a, b, L, W) => Math.min(b, k * (W - b)) };
+  RF_MODELS["saltak2A_" + k] = { pl: (L, W) => [[1, 0, 0], [-k, 0, k * L]], D: (a, b, L, W) => Math.min(a, k * (L - a)) };
+  RF_NAME["saltakA_" + k] = RF_NAME["saltak2A_" + k] = "saltak (forskjøvet møne)";
+  RF_PEN["saltakA_" + k] = RF_PEN["saltak2A_" + k] = 0.08;
+});
+function rfMaxD(m, L, W) {
+  let mx = 0;
+  const D = RF_MODELS[m].D;
+  for (let i = 0; i <= 12; i++) for (let j = 0; j <= 12; j++) mx = Math.max(mx, D((i * L) / 12, (j * W) / 12, L, W));
+  return mx;
+}
 // hovedfunksjon: ring (lokale koordinater, mot klokka), zG bakke, zS overflate (kan mangle), hDef standardhøyde
 function roofModel(ring, zG, zS, hDef) {
   const th = rfAxis(ring), c = Math.cos(th), sn = Math.sin(th),
@@ -2328,7 +2364,8 @@ function roofModel(ring, zG, zS, hDef) {
           if (s < 0.14 || s > 1.2) return;
         } else s = 0;
         // færre flater foretrekkes når forskjellen er liten (saltak er vanligst i Norge)
-        const pen = { flat: 0, saltak: 0.04, saltak2: 0.04, valm: 0.1, pultN: 0.06, pultS: 0.06, pultØ: 0.06, pultV: 0.06 }[m],
+        // slakeste flate (for valmvarianter kan endene være brattere enn s)
+        const pen = RF_PEN[m] ?? 0.08,
           score = rms + pen;
         (!best || score < best.score) && (best = { m, e, s, rms, score });
       });
@@ -2345,7 +2382,7 @@ function roofModel(ring, zG, zS, hDef) {
     const oW = unrot(o);
     fr.o = oW;
     rfSolid(Pp.map(unrot), fr, best.m, best.e, best.s, zG, V, Fw, Fr);
-    info.push({ type: RF_NAME[best.m], m: best.m, eave: best.e - gmin, ridge: best.e + best.s * ({ saltak: W / 2, saltak2: L / 2, valm: Math.min(L, W) / 2, pultN: W, pultS: W, pultØ: L, pultV: L }[best.m] || 0) - gmin, rms: best.rms, guess: !!best.guess, deg: (Math.atan(best.s) * 180) / Math.PI });
+    info.push({ type: RF_NAME[best.m], m: best.m, eave: best.e - gmin, ridge: best.e + best.s * ("flat" === best.m ? 0 : rfMaxD(best.m, L, W)) - gmin, rms: best.rms, guess: !!best.guess, deg: (Math.atan(best.s) * 180) / Math.PI });
   });
   if (!Fr.length) return null;
   const F = Fw.concat(Fr), top = Math.max(...V.map((q) => q[2]));
@@ -8823,12 +8860,13 @@ async function xpBuild(o, prog) {
     for (let j = 0; j < G.H; j++) for (let i = 0; i < G.W; i++) r.push(`${(G.x0 + (i + 0.5) * G.res).toFixed(2)} ${(G.y1 - (j + 0.5) * G.res).toFixed(2)} ${G.z[j * G.W + i].toFixed(2)}`);
     files.push({ name: base + "terreng_" + G.res + "m_EPSG258" + X.zone + ".xyz", data: r.join("\n") + "\n" });
   }
-  P("Henter veiflater fra kommunens kartgrunnlag …");
-  let SF = [];
+  P("Henter veiflater, murer, hekker og master fra kommunens kartgrunnlag …");
+  let SF = [], DT = { walls: [], fences: [], hedges: [], masts: [] };
+  const blR = B.list.concat(H).filter((q) => q.ring);
   try {
-    SF = await xpSurfaces(X, G, L2);
+    [SF, DT] = await Promise.all([xpSurfaces(X, G, L2).catch(() => []), xpDetails(X, G, blR).catch(() => DT)]);
   } catch (e) {}
-  files.push({ name: base + "mulighetsstudie.json", data: xpManifest(X, G, o, L2, C1, SP, files.map((q) => q.name.slice(base.length)), { B: B.list, H, T: T.length ? T : xpTrees(X, G, B.list.concat(H)), SF }) });
+  files.push({ name: base + "mulighetsstudie.json", data: xpManifest(X, G, o, L2, C1, SP, files.map((q) => q.name.slice(base.length)), { B: B.list, H, T: T.length ? T : xpTrees(X, G, B.list.concat(H)), SF, DT }) });
   const zs = [];
   SP.forEach((s) => zs.push(s.z));
   files.push({ name: base + "LES MEG.txt", data: xpReadme(X, G, o, { nB: B.list.length, nH: H.length, nT: T.length, nC: C1.length, ortoKilde, files: files.map((q) => q.name.slice(base.length)) }) });
@@ -8838,6 +8876,139 @@ async function xpBuild(o, prog) {
 }
 // Veiflater (FKB «veg») og jernbane som polygoner med høyder fra terrenget, for solide veier i Archicad.
 // Masken deles i ruter på 24 m så et veinett aldri kan lukke inn et helt kvartal.
+// Detaljer fra FKB: murer og gjerder (bygnanlegglinje), hekker (naturinfo) og master/lysmaster (ledning_punkt).
+// Linjene hentes som rastermaske, deles i biter på 6 m og tilpasses rette segmenter. Høydeforskjell i
+// terrenget på hver side avgjør om en mur er støttemur, og laserhøyden gir høyden på hekker og master.
+async function fkbAlpha(layer, bb, res) {
+  const W = Math.round((bb[2] - bb[0]) / res), H = Math.round((bb[3] - bb[1]) / res), A = new Uint8Array(W * H), T = 1200, jobs = [];
+  for (let ty = 0; ty < H; ty += T)
+    for (let tx = 0; tx < W; tx += T) {
+      const w = Math.min(T, W - tx), h = Math.min(T, H - ty), sub = [bb[0] + tx * res, bb[3] - (ty + h) * res, bb[0] + (tx + w) * res, bb[3] - ty * res];
+      jobs.push(urlBitmap(fkbURL(layer, sub, w, h)).then((img) => {
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        const x = c.getContext("2d");
+        x.drawImage(img, 0, 0);
+        const d = x.getImageData(0, 0, w, h).data;
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) A[(ty + j) * W + tx + i] = d[4 * (j * w + i) + 3];
+      }));
+    }
+  await Promise.all(jobs);
+  return { W, H, res, x0: bb[0], y1: bb[3], A };
+}
+function maskComps(mk, thr, tile) {
+  // sammenhengende piksler (8-nabo), delt i ruter på «tile» piksler
+  const { W, H, A } = mk, lab = new Int32Array(W * H), out = [];
+  let id = 0;
+  for (let s0 = 0; s0 < W * H; s0++) {
+    if (A[s0] < thr || lab[s0]) continue;
+    id++;
+    const st = [s0], px = [], tx0 = tile ? Math.floor((s0 % W) / tile) : 0, ty0 = tile ? Math.floor(Math.floor(s0 / W) / tile) : 0;
+    lab[s0] = id;
+    while (st.length) {
+      const q = st.pop(), x = q % W, y = (q - x) / W;
+      px.push([x, y, A[q]]);
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          if (tile && (Math.floor(nx / tile) !== tx0 || Math.floor(ny / tile) !== ty0)) continue;
+          const r = ny * W + nx;
+          A[r] >= thr && !lab[r] && ((lab[r] = id), st.push(r));
+        }
+    }
+    out.push(px);
+  }
+  return out;
+}
+async function xpDetails(X, G, blds) {
+  const b = X.bb, res = 0.25,
+    cs = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map((p) => proj4(X.epsg, "EPSG:25833", p)),
+    b33 = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))],
+    toX = (mk, x, y) => X.Wg(proj4("EPSG:25833", "EPSG:4326", [mk.x0 + (x + 0.5) * mk.res, mk.y1 - (y + 0.5) * mk.res])),
+    inB = (p) => p[0] > b[0] + 0.5 && p[0] < b[2] - 0.5 && p[1] > b[1] + 0.5 && p[1] < b[3] - 0.5,
+    zG = (p) => { const z = gz(G, p[0], p[1]); return isFinite(z) ? z : 0; },
+    zS = (p) => { if (!G.s) return NaN; const z = gz(G, p[0], p[1], G.s); return isFinite(z) ? z : NaN; },
+    inBld = (p) => blds.some((q) => q.ring && pip(p, q.ring.concat([q.ring[0]]))),
+    // rette segmenter fra en pikselgruppe (hovedakse), forkastes hvis gruppen ikke er linjeformet
+    seg = (mk, px) => {
+      if (px.length < 6) return null;
+      const P = px.map((q) => toX(mk, q[0], q[1]));
+      let mx = 0, my = 0;
+      P.forEach((p) => ((mx += p[0]), (my += p[1])));
+      mx /= P.length; my /= P.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      P.forEach((p) => { const dx = p[0] - mx, dy = p[1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; });
+      const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), u = [Math.cos(th), Math.sin(th)];
+      let a0 = 1 / 0, a1 = -1 / 0, wd = 0;
+      P.forEach((p) => { const t = (p[0] - mx) * u[0] + (p[1] - my) * u[1], n = -(p[0] - mx) * u[1] + (p[1] - my) * u[0]; a0 = Math.min(a0, t); a1 = Math.max(a1, t); wd = Math.max(wd, Math.abs(n)); });
+      if (a1 - a0 < 1.2 || wd > 0.9) return null;
+      return { a: [mx + u[0] * a0, my + u[1] * a0], b: [mx + u[0] * a1, my + u[1] * a1], u, alpha: px.reduce((t, q) => t + q[2], 0) / px.length };
+    },
+    out = { walls: [], fences: [], hedges: [], masts: [] };
+  // murer og gjerder
+  try {
+    const mk = await fkbAlpha("bygnanlegglinje", b33, res);
+    maskComps(mk, 60, 24).forEach((px) => {
+      const s = seg(mk, px);
+      if (!s || !inB(s.a) || !inB(s.b)) return;
+      const n = [-s.u[1], s.u[0]], L = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]), k = Math.max(2, Math.round(L / 1));
+      const dz = [], lo = [], hi = [];
+      for (let i = 0; i <= k; i++) {
+        const p = [s.a[0] + ((s.b[0] - s.a[0]) * i) / k, s.a[1] + ((s.b[1] - s.a[1]) * i) / k],
+          zl = zG([p[0] + n[0] * 1.2, p[1] + n[1] * 1.2]), zr = zG([p[0] - n[0] * 1.2, p[1] - n[1] * 1.2]);
+        dz.push(zl - zr); lo.push(Math.min(zl, zr)); hi.push(Math.max(zl, zr));
+      }
+      const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1], d = med(dz), ad = Math.abs(d);
+      if (ad > 0.35 && ad < 6) {
+        // støttemur: fra lav side til 0,2 m over høy side; tykkelse 0,3 m
+        out.walls.push({ layer: "STOTTEMUR", a: s.a, b: s.b, z0: med(lo) - 0.1, z1: med(hi) + 0.2, t: 0.3 });
+      } else if (s.alpha > 170) {
+        out.walls.push({ layer: "MUR", a: s.a, b: s.b, z0: zG(s.a) - 0.1, z1: zG(s.a) + 1.0, t: 0.25 });
+      } else out.fences.push({ layer: "GJERDE", a: s.a, b: s.b, z: zG(s.a), h: 1.2 });
+    });
+  } catch (e) {}
+  // hekker
+  try {
+    const mk = await fkbAlpha("naturinfo", b33, res);
+    maskComps(mk, 60, 24).forEach((px) => {
+      const s = seg(mk, px);
+      if (!s || !inB(s.a) || !inB(s.b)) return;
+      const hs = [];
+      for (let t = 0; t <= 1; t += 0.2) { const p = [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t], h = zS(p) - zG(p); isFinite(h) && hs.push(h); }
+      hs.sort((x, y) => x - y);
+      let h = hs.length ? hs[Math.floor(0.7 * (hs.length - 1))] : 1.5;
+      (!(h > 0.6) || h > 4) && (h = 1.5);
+      out.hedges.push({ layer: "HEKK", a: s.a, b: s.b, z0: Math.min(zG(s.a), zG(s.b)) - 0.1, h: Math.round(h * 10) / 10, t: 0.9 });
+    });
+  } catch (e) {}
+  // master: punktsymboler -> sentrum; høyde fra laser (ellers 8 m), lysmast hvis FKB sier belysning
+  try {
+    const mk = await fkbAlpha("ledning_punkt", b33, res);
+    const pts = maskComps(mk, 80, 0).filter((px) => px.length >= 2 && px.length < 400).map((px) => {
+      let x = 0, y = 0;
+      px.forEach((q) => ((x += q[0]), (y += q[1])));
+      return toX(mk, x / px.length, y / px.length);
+    }).filter((p) => inB(p) && !inBld(p));
+    for (const p of pts.slice(0, 150)) {
+      let mxh = 0;
+      for (let dx = -0.8; dx <= 0.8; dx += 0.4) for (let dy = -0.8; dy <= 0.8; dy += 0.4) { const h = zS([p[0] + dx, p[1] + dy]) - zG(p); isFinite(h) && (mxh = Math.max(mxh, h)); }
+      out.masts.push({ x: p[0], y: p[1], z: zG(p), h: mxh > 4 && mxh < 25 ? Math.round(mxh * 10) / 10 : 8, kind: "Mast" });
+    }
+    // slå opp type for mastene (lysmast / strømmast), maks 60 oppslag
+    const q = out.masts.slice(0, 60);
+    await Promise.all(q.map(async (m, i) => {
+      await new Promise((r) => setTimeout(r, 40 * i));
+      try {
+        const ll = X.inv([m.x, m.y]), d = 0.00002,
+          url = FKB_WMS + "?" + new URLSearchParams({ service: "WMS", version: "1.3.0", request: "GetFeatureInfo", layers: "ledning_punkt", query_layers: "ledning_punkt", crs: "EPSG:4326", bbox: [ll[1] - d, ll[0] - 2 * d, ll[1] + d, ll[0] + 2 * d].join(","), width: 3, height: 3, i: 1, j: 1, feature_count: 3, info_format: "text/plain" });
+        const t = await NET.get(url, { type: "text", timeout: 15 });
+        /belysning|gatelys|lys/i.test(t) ? (m.kind = "Lysmast") : /lavspent|høyspent|hoyspent|tele/i.test(t) && (m.kind = "Strømmast");
+      } catch (e) {}
+    }));
+  } catch (e) {}
+  return out;
+}
 async function xpSurfaces(X, G, L2) {
   const out = [], b = X.bb,
     cs = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map((p) => proj4(X.epsg, "EPSG:25833", p)),
@@ -8916,6 +9087,24 @@ function xpManifest(X, G, o, L2, C1, SP, names, E3) {
     for (let x = x0 + gs / 2; x < x1; x += gs) r.push([...loc([x, y]), zAt(x, y)]);
     r.length > 1 && rows.push(r);
   }
+  // lett terreng: fjern punkter som ligger på en rett linje i profilen (avvik under 12 cm)
+  const simp = (r, tol) => {
+    if (r.length < 3) return r;
+    const keep = new Uint8Array(r.length); keep[0] = keep[r.length - 1] = 1;
+    const st2 = [[0, r.length - 1]];
+    while (st2.length) {
+      const [a, c] = st2.pop(); let m = -1, dm = tol;
+      for (let i = a + 1; i < c; i++) {
+        const t = (r[i][0] - r[a][0]) / (r[c][0] - r[a][0] || 1e-9), d = Math.abs(r[i][2] - (r[a][2] + t * (r[c][2] - r[a][2])));
+        d > dm && ((dm = d), (m = i));
+      }
+      m > 0 && ((keep[m] = 1), st2.push([a, m], [m, c]));
+    }
+    return r.filter((_, i) => keep[i]).map((q) => [Math.round(q[0] * 100) / 100, Math.round(q[1] * 100) / 100, Math.round(q[2] * 100) / 100]);
+  };
+  const nAll = rows.reduce((a, r) => a + r.length, 0);
+  for (let i = 0; i < rows.length; i++) rows[i] = simp(rows[i], 0.12);
+  D._terrPts = [nAll, rows.reduce((a, r) => a + r.length, 0)];
   const sub = [];
   C1.forEach((c) => {
     let run = [];
@@ -8952,6 +9141,10 @@ function xpManifest(X, G, o, L2, C1, SP, names, E3) {
       ...(o.study ? E3.H : []).map((m) => ({ layer: "garasje" === m.kind ? "GARASJE_3D" : "HUSFORSLAG_3D", name: m.name, V: m.V.map((v) => [...loc(v), r3(v[2])]), F: m.F }))],
     trees: E3.T.filter((t) => inB([t.x, t.y])).map((t) => ({ x: r3(t.x - X.org[0]), y: r3(t.y - X.org[1]), z: r3(t.z), h: Math.round(t.h * 10) / 10, d: Math.round(2 * t.r * 10) / 10 })),
     surfaces: E3.SF.map((f) => ({ layer: f.layer, pts: f.pts.map((p) => [...loc(p), r3(p[2])]) })),
+    walls: ((E3.DT || {}).walls || []).concat((E3.DT || {}).hedges || []).map((w) => ({ layer: w.layer, a: loc(w.a), b: loc(w.b), z0: r3(w.z0), z1: r3(w.z1 ?? w.z0 + w.h), t: w.t })),
+    fences: ((E3.DT || {}).fences || []).map((f) => ({ layer: f.layer, a: loc(f.a), b: loc(f.b), z: r3(f.z), h: f.h })),
+    masts: ((E3.DT || {}).masts || []).map((m) => ({ x: r3(m.x - X.org[0]), y: r3(m.y - X.org[1]), z: r3(m.z), h: m.h, kind: m.kind })),
+    terrainPoints: D._terrPts || null,
     lines: L2.map((l) => ({ layer: l.layer, closed: !!l.closed, pts: l.pts.map(loc) })),
     spots: SP.map((s) => ({ x: r3(s.E - X.org[0]), y: r3(s.N - X.org[1]), z: r3(s.z), t: (s.pre || "+") + s.z.toFixed(2) })),
     texts,
