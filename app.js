@@ -8956,8 +8956,11 @@ async function xpDetails(X, G, blds) {
       const dz = [], lo = [], hi = [];
       for (let i = 0; i <= k; i++) {
         const p = [s.a[0] + ((s.b[0] - s.a[0]) * i) / k, s.a[1] + ((s.b[1] - s.a[1]) * i) / k],
-          zl = zG([p[0] + n[0] * 1.2, p[1] + n[1] * 1.2]), zr = zG([p[0] - n[0] * 1.2, p[1] - n[1] * 1.2]);
-        dz.push(zl - zr); lo.push(Math.min(zl, zr)); hi.push(Math.max(zl, zr));
+          at = (k) => zG([p[0] + n[0] * k, p[1] + n[1] * k]),
+          zl = at(1.2), zr = at(-1.2),
+          // trekk fra vanlig terrengfall på tvers, så skrånende tomter ikke gir falske støttemurer
+          sl = (at(3.5) - zl + (zr - at(-3.5))) / 4.6;
+        dz.push(zl - zr - sl * 2.4); lo.push(Math.min(zl, zr)); hi.push(Math.max(zl, zr));
       }
       const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1], d = med(dz), ad = Math.abs(d);
       if (ad > 0.35 && ad < 6) {
