@@ -106,15 +106,15 @@ def open_package(path):
     """ Tar en .zip, en mappe eller mulighetsstudie.json. Gir (mappen manifestet ligger i, manifestet). """
     path = os.path.abspath(path)
     if path.lower().endswith(".zip"):
-        with zipfile.ZipFile(path) as z:
-            names = [n for n in z.namelist() if n.strip("/")]
-            tops = {n.split("/")[0] for n in names}
-            # én toppmappe i zip-en (som fra Mulighetsstudie): pakk ut ved siden av zip-filen
-            dest = os.path.dirname(path) if len(tops) == 1 and all("/" in n for n in names) else os.path.splitext(path)[0]
-            target = os.path.join(dest, next(iter(tops))) if dest == os.path.dirname(path) else dest
-            if not glob.glob(os.path.join(target, "**", "mulighetsstudie.json"), recursive=True):
+        # pakk ut i en mappe med samme navn som zip-filen; pakk ut på nytt hvis zip-filen er nyere
+        dest = os.path.splitext(path)[0]
+        old = glob.glob(os.path.join(dest, "**", "mulighetsstudie.json"), recursive=True)
+        if not old or os.path.getmtime(path) > min(os.path.getmtime(f) for f in old):
+            with zipfile.ZipFile(path) as z:
                 z.extractall(dest)
-        path = target
+            for f in glob.glob(os.path.join(dest, "**", "mulighetsstudie.json"), recursive=True):
+                os.utime(f)
+        path = dest
     if os.path.isdir(path):
         found = sorted(glob.glob(os.path.join(path, "**", "mulighetsstudie.json"), recursive=True), key=len)
         if not found:
@@ -138,6 +138,11 @@ LAYERS = {
     "HUSFORSLAG_3D": "MS Husforslag 3D",
     "GARASJE_3D": "MS Garasje og bod 3D",
     "TRAER": "MS Trær",
+    "STOTTEMUR": "MS Støttemur",
+    "MUR": "MS Mur",
+    "GJERDE": "MS Gjerde",
+    "HEKK": "MS Hekk",
+    "MAST": "MS Master og lysmaster",
     # 2D
     "TOMT": "MS Eiendomsgrense",
     "EIENDOMSGRENSER": "MS Naboeiendommer",
@@ -170,6 +175,54 @@ def ensure_layers(names):
         except (KeyError, ValueError, TypeError):
             pass
     return idx
+
+
+def find_surface(words):
+    """Finn en overflate (Surface) i prosjektet hvis navn inneholder et av ordene. Gir guid eller None."""
+    try:
+        at = tapir("GetAttributesByType", {"attributeType": "Surface"}).get("attributes", [])
+    except Exception:
+        return None
+    for w in words:
+        for a in at:
+            if w.lower() in str(a.get("name", "")).lower():
+                g = (a.get("attributeId") or {}).get("guid")
+                if g:
+                    return g
+    return None
+
+
+def box(a, b, t, z0, z1):
+    """Lukket boks (Morph) langs linjen a-b med tykkelse t, fra z0 til z1."""
+    import math
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(dx, dy) or 1.0
+    nx, ny = -dy / L * t / 2, dx / L * t / 2
+    q = [(a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny), (b[0] - nx, b[1] - ny), (a[0] - nx, a[1] - ny)]
+    V = [[x, y, z0] for x, y in q] + [[x, y, z1] for x, y in q]
+    F = [[0, 1, 2, 3], [7, 6, 5, 4], [4, 5, 1, 0], [5, 6, 2, 1], [6, 7, 3, 2], [7, 4, 0, 3]]  # normaler ut
+    return V, F
+
+
+def tree_body(x, y, z, h, d):
+    """Enkelt tre som Morph: stamme og krone som åttekantet dobbelkjegle."""
+    import math
+    r, zc, V, F = max(0.6, d / 2), z + 0.55 * h, [], []
+    sv, sf = box((x - 0.12, y), (x + 0.12, y), 0.24, z, z + 0.35 * h)
+    V += sv
+    F += sf
+    b0 = len(V)
+    for k in range(8):
+        a = 2 * math.pi * k / 8
+        V.append([x + r * math.cos(a), y + r * math.sin(a), zc])
+    V.append([x, y, z + h])
+    V.append([x, y, z + 0.3 * h])
+    top, bot = b0 + 8, b0 + 9
+    for k in range(8):
+        i, j = b0 + k, b0 + (k + 1) % 8
+        F.append([i, j, top])
+        F.append([j, i, bot])
+    return V, F
 
 
 def clean(pts):
@@ -266,6 +319,8 @@ def do_import(folder, m, opt, log):
         subs = [{"coordinates": [{"x": p[0], "y": p[1], "z": p[2]} for p in r]} for r in rows] if rows else [{"coordinates": [{"x": p[0], "y": p[1], "z": s["z"]} for p in clean(s["pts"])]} for s in t.get("sublines", []) if len(s.get("pts", [])) > 1]
         log(f"Lager terreng som mesh ({len(subs)} {'rader fra høydemodellen' if rows else 'høydekurver'}) …")
         data = with_layer({"level": 0.0, "skirtType": "SolidBodyWithSkirt", "skirtLevel": 2.0, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p) for p in t["outline"]]}, "TERRENG")
+        g = find_surface(["Gress", "Grass", "Plen", "Lawn", "Terreng", "Terrain"])
+        g and data.update(topMaterial={"overridden": True, "attributeId": {"guid": g}})
         try:
             r = tapir("CreateMeshes", {"meshesData": [dict(data, sublines=subs)] if subs else [data]})
             e = item_errors(r.get("elements"))
@@ -280,6 +335,8 @@ def do_import(folder, m, opt, log):
     # veier, jernbane, egne veier og innkjøringer: tynne meshflater 8 cm over terrenget, 30 cm tykke
     if opt["roads"] and m.get("surfaces"):
         items = [with_layer({"level": 0.0, "skirtType": "WithSkirt", "skirtLevel": 0.3, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p, 0.08) for p in clean(f["pts"])]}, f.get("layer", "VEI")) for f in m["surfaces"] if len(f.get("pts", [])) > 2]
+        g = find_surface(["Asfalt", "Asphalt", "Vei", "Road", "Paving"])
+        g and [it.update(topMaterial={"overridden": True, "attributeId": {"guid": g}}) for it in items]
         run(f"Lager {len(items)} solide vei- og baneflater …", "CreateMeshes", "meshesData", items, 50)
 
     # bygg og husforslag som Morph med tak
@@ -309,10 +366,33 @@ def do_import(folder, m, opt, log):
             except ACError as e:
                 errs.append(str(e))
 
-    # trær som Archicad-objekter i riktig høyde og kronebredde
+    def body(V, F, key):
+        return with_layer({"basePoint": {"x": 0, "y": 0, "z": 0}, "floorIndex": 0, "body": {"bodyType": "Solid", "vertices": [{"x": v[0], "y": v[1], "z": v[2]} for v in V], "polygons": [{"vertexIds": f} for f in F]}}, key)
+
+    # trær som Archicad-objekter i riktig høyde og kronebredde, eller enkle Morph-trær hvis ingen tre-objekt er valgt
     if opt["trees"] and m.get("trees") and opt.get("treePart"):
         items = [with_layer({"libraryPartName": opt["treePart"], "coordinates": {"x": tr["x"], "y": tr["y"], "z": tr["z"]}, "dimensions": {"x": max(1.0, tr["d"]), "y": max(1.0, tr["d"]), "z": max(2.0, tr["h"])}, "floorIndex": 0}, "TRAER") for tr in m["trees"]]
         run(f"Setter inn {len(items)} trær ({opt['treePart']}) …", "CreateObjects", "objectsData", items)
+    elif opt["trees"] and m.get("trees"):
+        items = [body(*tree_body(tr["x"], tr["y"], tr["z"], max(2.0, tr["h"]), max(1.0, tr["d"])), "TRAER") for tr in m["trees"]]
+        run(f"Lager {len(items)} trær som enkle Morph-er (fant ikke noe tre-objekt i biblioteket) …", "CreateMorphs", "morphsData", items, 60)
+
+    # murer, støttemurer, hekker, gjerder og master
+    if opt.get("details", True):
+        walls = [body(*box(w["a"], w["b"], w.get("t", 0.3), w["z0"], w["z1"]), w.get("layer", "MUR")) for w in m.get("walls", [])]
+        walls += [body(*box(f["a"], f["b"], 0.05, f["z"], f["z"] + f.get("h", 1.2)), "GJERDE") for f in m.get("fences", [])]
+        nS = sum(1 for w in m.get("walls", []) if w.get("layer") == "STOTTEMUR")
+        nH = sum(1 for w in m.get("walls", []) if w.get("layer") == "HEKK")
+        walls and run(f"Lager {nS} støttemurer, {len(m.get('walls', [])) - nS - nH} murer, {nH} hekker og {len(m.get('fences', []))} gjerder …", "CreateMorphs", "morphsData", walls, 80)
+        masts = []
+        for ms in m.get("masts", []):
+            x, y, z, h = ms["x"], ms["y"], ms["z"], ms.get("h", 8)
+            V, F = box((x - 0.1, y), (x + 0.1, y), 0.2, z, z + h)
+            masts.append(body(V, F, "MAST"))
+            if ms.get("kind") == "Lysmast":
+                V, F = box((x, y), (x + 0.7, y), 0.25, z + h - 0.15, z + h)
+                masts.append(body(V, F, "MAST"))
+        masts and run(f"Lager {len(m.get('masts', []))} master og lysmaster …", "CreateMorphs", "morphsData", masts, 80)
 
     if opt["img"]:
         for im in m.get("images", []):
@@ -413,6 +493,7 @@ def main():
         ("bygg", "Bygg med tak (Morph)", True),
         ("hus", "Husforslag fra mulighetsstudien (3D)", True),
         ("trees", "Trær som Archicad-objekter, i riktig høyde og bredde:", True),
+        ("details", "Støttemurer, murer, hekker, gjerder og master/lysmaster", True),
         ("lines", "Eiendomsgrense, byggbart areal, tomter, hus og veier (2D)", True),
         ("koter", "Høydekurver (2D)", True),
         ("text", "Tomtenavn og kvoter", True),
