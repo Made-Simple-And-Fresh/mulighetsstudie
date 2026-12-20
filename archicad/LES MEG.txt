@@ -2,13 +2,15 @@ MULIGHETSSTUDIE – ARCHICAD-TILLEGG (Archicad 25–30, også 28 og 30)
 =================================================================
 
 Tillegget henter kartpakken du laster ned fra Mulighetsstudie rett inn i Archicad:
-  • Terreng som redigerbar Archicad-mesh, laget fra høydekurvene (NN2000)
-  • Bygg og tak fra IFC (FKB-bygg med tak tilpasset laserdata)
-  • Eiendomsgrense, naboeiendommer, byggbart areal, tomteforslag, hus, parkering og veier (2D)
+  • Terreng som redigerbar Archicad-mesh, rett fra høydemodellen (NN2000)
+  • Solide veier, innkjøringer og jernbane fra kommunens kart (FKB), og egne veier fra studien
+  • Bygg med tak som Morph (FKB-omriss, tak tilpasset laserdata) og husforslag fra studien
+  • Trær som Archicad-objekter i riktig høyde og kronebredde (du velger tre-objekt i listen)
+  • Eiendomsgrense, naboeiendommer, byggbart areal, tomteforslag og parkering (2D)
   • Høydekurver hver meter (5 m-kurver på eget lag), kvoter og tomtenavn
   • Basiskart (FKB) og flyfoto som bilder i riktig posisjon og størrelse
   • Georeferanse: survey point i ETRS89 / UTM og prosjektets posisjon
-Alt havner på egne lag som starter med «MS».
+Hver ting havner på sitt eget lag som starter med «MS» (MS Terreng, MS Vei, MS Bygg, MS Trær …), så du kan skru dem av og på.
 
 1. INSTALLER TAPIR (én gang, gratis)
    Tapir er et åpent Archicad-tillegg (MIT-lisens) som brukes av mange kontorer.
@@ -40,7 +42,7 @@ TIPS
    • Høydene er NN2000 (meter over havet). Sett Prosjektnull til havnivå, eller bruk
      referansenivået «Havnivå» når du leser høyder.
    • Koordinatene er lokale (rundt tomta) for å unngå store tall. Ekte UTM står i survey point.
-   • IFC-en har også terrenget. Bruker du meshen, kan du skjule IFC-terrenget.
+   • IFC-filen trengs ikke i Archicad lenger. Tillegget lager alt som ekte Archicad-elementer.
    • Angre: Rediger → Angre virker per steg.
 
 Laget av Vårdal Arkitekter · https://made-simple-and-fresh.github.io/mulighetsstudie/
