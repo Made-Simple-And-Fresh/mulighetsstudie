@@ -8232,10 +8232,14 @@ function xpTrees(X, G, blds) {
       if (!top) continue;
       const cu = Math.abs(S[i - 1] + S[i + 1] - 2 * S[i]) + Math.abs(S[i - W] + S[i + W] - 2 * S[i]);
       if (cu < 0.25 * res) continue;
-      out.push({ x: G.x0 + (x + 0.5) * res, y: G.y1 - (y + 0.5) * res, z: Z[i], h, r: Math.max(1.4, Math.min(5.5, 0.22 * h)) });
-      if (out.length > 4000) return out;
+      out.push({ x: G.x0 + (x + 0.5) * res, y: G.y1 - (y + 0.5) * res, z: Z[i], h, r: Math.max(1.2, Math.min(4, 0.18 * h)) });
+      if (out.length > 4000) break;
     }
-  return out;
+  // ryddig: høyeste tre først, ingen trær tettere enn 70 % av kronebredden, ingen under 4 m
+  out.sort((a, b) => b.h - a.h);
+  const keep = [];
+  out.forEach((t) => t.h >= 4 && !keep.some((k) => Math.hypot(k.x - t.x, k.y - t.y) < Math.max(2.5, 0.7 * (k.r + t.r))) && keep.push(t));
+  return keep;
 }
 function xpTreeMesh(T) {
   const V = [], F = [], s = 8;
@@ -9010,7 +9014,41 @@ async function xpDetails(X, G, blds) {
       } catch (e) {}
     }));
   } catch (e) {}
-  return out;
+  // lenk sammen biter som henger sammen til hele murer, hekker og gjerder; fjern korte stumper
+  const chain = (list, minLen) => {
+    const used = new Array(list.length).fill(!1), runs = [], near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1.2;
+    list.forEach((s0, i) => {
+      if (used[i]) return;
+      used[i] = !0;
+      const run = [s0];
+      let grew = !0;
+      while (grew) {
+        grew = !1;
+        list.forEach((s1, j) => {
+          if (used[j]) return;
+          const h = run[0], t = run[run.length - 1];
+          if (near(t.b, s1.a)) run.push(s1); else if (near(t.b, s1.b)) run.push({ ...s1, a: s1.b, b: s1.a }); else if (near(h.a, s1.b)) run.unshift(s1); else if (near(h.a, s1.a)) run.unshift({ ...s1, a: s1.b, b: s1.a }); else return;
+          used[j] = grew = !0;
+        });
+      }
+      // skjøt bitene så det ikke blir glipper
+      for (let k = 1; k < run.length; k++) { const m = [(run[k - 1].b[0] + run[k].a[0]) / 2, (run[k - 1].b[1] + run[k].a[1]) / 2]; run[k - 1] = { ...run[k - 1], b: m }; run[k] = { ...run[k], a: m }; }
+      const len = run.reduce((t, q) => t + Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]), 0);
+      len >= minLen && runs.push({ segs: run, len });
+    });
+    return runs;
+  };
+  const walls = chain(out.walls, 3).map((r) => {
+    const st = r.segs.filter((q) => "STOTTEMUR" === q.layer).reduce((t, q) => t + Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]), 0);
+    const isS = st > 0.5 * r.len;
+    return { layer: isS ? "STOTTEMUR" : "MUR", t: isS ? 0.3 : 0.25, len: r.len, segs: r.segs.map((q) => ({ a: q.a, b: q.b, z0: q.z0, z1: isS ? Math.max(q.z1, q.z0 + 0.5) : q.z0 + 1.1 })) };
+  });
+  const hedges = chain(out.hedges, 3).map((r) => {
+    const h = r.segs.map((q) => q.h).sort((x, y) => x - y)[r.segs.length >> 1];
+    return { layer: "HEKK", t: 0.9, len: r.len, segs: r.segs.map((q) => ({ a: q.a, b: q.b, z0: q.z0, z1: q.z0 + h })) };
+  });
+  const fences = chain(out.fences, 4).map((r) => ({ layer: "GJERDE", h: 1.2, len: r.len, segs: r.segs.map((q) => ({ a: q.a, b: q.b, z: q.z })) }));
+  return { walls: walls.concat(hedges), fences, masts: out.masts };
 }
 async function xpSurfaces(X, G, L2) {
   const out = [], b = X.bb,
@@ -9047,6 +9085,23 @@ async function xpSurfaces(X, G, L2) {
       A < 0 && r.reverse();
       out.push({ layer, pts: dens(r, 2).map((p) => [p[0], p[1], zAt(p[0], p[1])]) });
     };
+  // hele veinett som én solid flate med hull (kvartalene), glattet: lukking fyller små hakk og
+  // brudd i masken, så en gate blir én sammenhengende vei i stedet for mange småbiter
+  const morph = (M, W, H, r, grow) => {
+    const T = new Uint8Array(W * H), O2 = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let v = grow ? 0 : 1;
+      for (let d = -r; d <= r; d++) { const q = x + d; const m = q < 0 || q >= W ? (grow ? 0 : 1) : M[y * W + q]; grow ? m && (v = 1) : m || (v = 0); }
+      T[y * W + x] = v;
+    }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let v = grow ? 0 : 1;
+      for (let d = -r; d <= r; d++) { const q = y + d; const m = q < 0 || q >= H ? (grow ? 0 : 1) : T[q * W + x]; grow ? m && (v = 1) : m || (v = 0); }
+      O2[y * W + x] = v;
+    }
+    return O2;
+  };
+  const ringZ = (ring) => dens(ring, 2).map((p) => [p[0], p[1], zAt(p[0], p[1])]);
   for (const [lay, name] of [["veg", "VEI"], ["bane", "BANE"]]) {
     let mk;
     try {
@@ -9054,15 +9109,43 @@ async function xpSurfaces(X, G, L2) {
     } catch (e) {
       continue;
     }
-    const T = 96; // 24 m-ruter
-    for (let ty = 0; ty < mk.H; ty += T)
-      for (let tx = 0; tx < mk.W; tx += T) {
-        const w = Math.min(T, mk.W - tx), h = Math.min(T, mk.H - ty), M = new Uint8Array(w * h);
-        let any = 0;
-        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) (M[j * w + i] = mk.M[(ty + j) * mk.W + tx + i]) && (any = 1);
-        if (!any) continue;
-        maskPolys({ W: w, H: h, res: mk.res, x0: mk.x0 + tx * mk.res, y1: mk.y1 - ty * mk.res, M }, 3, 0.25).forEach((q) => add(name, rings(q.g)[0][0].slice(0, -1).map(X.Wg)));
-      }
+    const { W, H } = mk;
+    // lukking (1 m) og deretter åpning (0,5 m): tetter brudd, fjerner fliser og små utstikkere
+    let M = morph(morph(mk.M, W, H, 4, !0), W, H, 4, !1);
+    M = morph(morph(M, W, H, 2, !1), W, H, 2, !0);
+    // hull = bakgrunn som ikke henger sammen med kanten av utsnittet
+    const bgM = new Uint8Array(W * H), st = [];
+    for (let i = 0; i < W * H; i++) bgM[i] = M[i] ? 0 : 1;
+    const push = (i) => bgM[i] && ((bgM[i] = 0), st.push(i));
+    for (let x = 0; x < W; x++) push(x), push((H - 1) * W + x);
+    for (let y = 0; y < H; y++) push(y * W), push(y * W + W - 1);
+    while (st.length) {
+      const i = st.pop(), x = i % W, y = (i - x) / W;
+      x > 0 && push(i - 1); x < W - 1 && push(i + 1); y > 0 && push(i - W); y < H - 1 && push(i + W);
+    }
+    const outer = maskPolys({ ...mk, M }, 30, 0.5).map((q) => rings(q.g)[0][0].slice(0, -1).map(X.Wg));
+    const holes = maskPolys({ ...mk, M: bgM }, 6, 0.5).map((q) => rings(q.g)[0][0].slice(0, -1).map(X.Wg));
+    outer.forEach((r) => {
+      let A = 0;
+      for (let i = 0; i < r.length; i++) A += r[i][0] * r[(i + 1) % r.length][1] - r[(i + 1) % r.length][0] * r[i][1];
+      A < 0 && r.reverse();
+      const R = r.concat([r[0]]), hs = holes.filter((h) => {
+        const c = h.reduce((t, p) => [t[0] + p[0] / h.length, t[1] + p[1] / h.length], [0, 0]);
+        return pip(c, R) && pip(h[0], R);
+      });
+      // klipp mot kartutsnittet (masken er litt større enn utsnittet)
+      let parts = [[r, hs]];
+      try {
+        const cl = (q) => q.concat([q[0]]);
+        const g = turf.intersect(turf.polygon([cl(r), ...hs.map((h) => cl(h.slice().reverse()))]), turf.bboxPolygon([b[0] + 0.3, b[1] + 0.3, b[2] - 0.3, b[3] - 0.3]));
+        parts = g ? (g.geometry.type === "Polygon" ? [g.geometry.coordinates] : g.geometry.coordinates).map((pc) => [pc[0].slice(0, -1), pc.slice(1).map((h) => h.slice(0, -1))]) : [];
+      } catch (e) {}
+      parts.forEach(([o2, h2]) => {
+        let A2 = 0;
+        for (let i = 0; i < o2.length; i++) A2 += o2[i][0] * o2[(i + 1) % o2.length][1] - o2[(i + 1) % o2.length][0] * o2[i][1];
+        Math.abs(A2) / 2 > 20 && out.push({ layer: name, pts: ringZ(A2 < 0 ? o2.reverse() : o2), holes: h2.filter((h) => h.length > 2).map(ringZ) });
+      });
+    });
   }
   // egne veier, innkjøringer og parkering fra mulighetsstudien
   L2.forEach((l) => l.closed && ["VEI_TEGNET", "INNKJORING", "PARKERING"].includes(l.layer) && add("NY_VEI", l.pts.slice(0, l.pts[0][0] === l.pts[l.pts.length - 1][0] && l.pts[0][1] === l.pts[l.pts.length - 1][1] ? -1 : undefined)));
@@ -9143,9 +9226,9 @@ function xpManifest(X, G, o, L2, C1, SP, names, E3) {
     buildings: [...E3.B.map((m) => ({ layer: "bygg_tomt" === m.kind ? "BYGG_TOMT_3D" : "BYGG_3D", name: m.name, V: m.V.map((v) => [...loc(v), r3(v[2])]), F: m.F })),
       ...(o.study ? E3.H : []).map((m) => ({ layer: "garasje" === m.kind ? "GARASJE_3D" : "HUSFORSLAG_3D", name: m.name, V: m.V.map((v) => [...loc(v), r3(v[2])]), F: m.F }))],
     trees: E3.T.filter((t) => inB([t.x, t.y])).map((t) => ({ x: r3(t.x - X.org[0]), y: r3(t.y - X.org[1]), z: r3(t.z), h: Math.round(t.h * 10) / 10, d: Math.round(2 * t.r * 10) / 10 })),
-    surfaces: E3.SF.map((f) => ({ layer: f.layer, pts: f.pts.map((p) => [...loc(p), r3(p[2])]) })),
-    walls: ((E3.DT || {}).walls || []).concat((E3.DT || {}).hedges || []).map((w) => ({ layer: w.layer, a: loc(w.a), b: loc(w.b), z0: r3(w.z0), z1: r3(w.z1 ?? w.z0 + w.h), t: w.t })),
-    fences: ((E3.DT || {}).fences || []).map((f) => ({ layer: f.layer, a: loc(f.a), b: loc(f.b), z: r3(f.z), h: f.h })),
+    surfaces: E3.SF.map((f) => ({ layer: f.layer, pts: f.pts.map((p) => [...loc(p), r3(p[2])]), holes: (f.holes || []).map((h) => h.map((p) => [...loc(p), r3(p[2])])) })),
+    walls: ((E3.DT || {}).walls || []).map((w) => ({ layer: w.layer, t: w.t, len: r3(w.len), segs: w.segs.map((q) => ({ a: loc(q.a), b: loc(q.b), z0: r3(q.z0), z1: r3(q.z1) })) })),
+    fences: ((E3.DT || {}).fences || []).map((f) => ({ layer: f.layer, h: f.h, len: r3(f.len), segs: f.segs.map((q) => ({ a: loc(q.a), b: loc(q.b), z: r3(q.z) })) })),
     masts: ((E3.DT || {}).masts || []).map((m) => ({ x: r3(m.x - X.org[0]), y: r3(m.y - X.org[1]), z: r3(m.z), h: m.h, kind: m.kind })),
     terrainPoints: D._terrPts || null,
     lines: L2.map((l) => ({ layer: l.layer, closed: !!l.closed, pts: l.pts.map(loc) })),
