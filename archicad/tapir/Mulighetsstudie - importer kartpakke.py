@@ -23,6 +23,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 import urllib.request
 import zipfile
@@ -55,7 +56,38 @@ def ac(command, parameters=None):
     return res.get("result") or {}
 
 
+DROPPED = []  # felt som eldre Tapir-versjoner ikke kjenner, og som vi derfor sendte uten
+
+
+def _drop(obj, parts):
+    """ Fjern feltet på stien (f.eks. ['textsData', '0', 'layerIndex']) – i alle elementer når stien går gjennom en liste. """
+    if not parts:
+        return False
+    k, rest = parts[0], parts[1:]
+    if isinstance(obj, list):
+        return any([_drop(o, rest) for o in obj]) if k.isdigit() else False
+    if not isinstance(obj, dict) or k not in obj:
+        return False
+    if not rest:
+        del obj[k]
+        return True
+    return _drop(obj[k], rest)
+
+
 def tapir(command, parameters=None):
+    parameters = json.loads(json.dumps(parameters or {}))
+    for _ in range(8):
+        try:
+            return _tapir(command, parameters)
+        except ACError as e:
+            m = re.search(r"additionalProperties'.*?field on path '#/([^']+)'", str(e))
+            if not m or not _drop(parameters, m.group(1).split("/")):
+                raise
+            DROPPED.append(f"{command}: {m.group(1).split('/')[-1]}")
+    return _tapir(command, parameters)
+
+
+def _tapir(command, parameters):
     res = ac("ExecuteAddOnCommand", {"addOnCommandId": {"commandNamespace": "TapirCommand", "commandName": command}, "addOnCommandParameters": parameters or {}})
     out = res.get("addOnCommandResponse")
     if out is None:
@@ -205,6 +237,9 @@ def do_import(folder, m, opt, log):
                 errs += item_errors(tapir("CreatePictures", {"picturesData": [d]}).get("elements"))
                 made += 1
             except ACError as e:
+                if "CreatePictures" in str(e) and "registered" in str(e):
+                    errs.append("Kartbildene krever nyere Tapir (2.0.1+). Oppdater Tapir, eller legg inn kart/" + os.path.basename(im["file"]) + " med Fil > Plasser fil (riktig posisjon står i .pgw/.jgw).")
+                    break
                 errs.append(str(e))
 
     if opt["lines"]:
@@ -349,6 +384,9 @@ def main():
             log(f"Importerer {m.get('name')} …")
             made, errs = do_import(folder, m, {k: v.get() for k, v in opts.items()}, log)
             log(f"✓ Ferdig: {made} elementer laget." + (f" {len(errs)} merknader:" if errs else ""))
+            if DROPPED:
+                log("  • Eldre Tapir: sendte uten " + ", ".join(sorted(set(DROPPED))) + ". Oppdater Tapir for alt (lag på mesh og tekst, survey point).")
+                DROPPED.clear()
             for e in errs[:15]:
                 log("  • " + e)
             log("Tips: Lagene heter «MS …». Høydene er NN2000 – sett prosjektnull til havnivå, eller bruk Etasjer > Referansenivåer.")
