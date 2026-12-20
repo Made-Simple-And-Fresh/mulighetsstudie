@@ -205,23 +205,28 @@ def box(a, b, t, z0, z1):
 
 
 def tree_body(x, y, z, h, d):
-    """Enkelt tre som Morph: stamme og krone som åttekantet dobbelkjegle."""
+    """Enkelt tre som Morph: stamme og en rund krone (åttekant med tre ringer)."""
     import math
-    r, zc, V, F = max(0.6, d / 2), z + 0.55 * h, [], []
-    sv, sf = box((x - 0.12, y), (x + 0.12, y), 0.24, z, z + 0.35 * h)
+    r, V, F = max(0.6, d / 2), [], []
+    sv, sf = box((x - 0.1, y), (x + 0.1, y), 0.2, z, z + 0.45 * h)
     V += sv
     F += sf
+    rings = [(0.35, 0.55), (0.55, 1.0), (0.8, 0.8)]
     b0 = len(V)
-    for k in range(8):
-        a = 2 * math.pi * k / 8
-        V.append([x + r * math.cos(a), y + r * math.sin(a), zc])
+    for zr, rr in rings:
+        for k in range(8):
+            a = 2 * math.pi * k / 8
+            V.append([x + r * rr * math.cos(a), y + r * rr * math.sin(a), z + zr * h])
+    bot, top = len(V), len(V) + 1
+    V.append([x, y, z + 0.28 * h])
     V.append([x, y, z + h])
-    V.append([x, y, z + 0.3 * h])
-    top, bot = b0 + 8, b0 + 9
     for k in range(8):
-        i, j = b0 + k, b0 + (k + 1) % 8
-        F.append([i, j, top])
-        F.append([j, i, bot])
+        j = (k + 1) % 8
+        F.append([b0 + j, b0 + k, bot])
+        for ri in range(2):
+            lo, hi = b0 + 8 * ri, b0 + 8 * (ri + 1)
+            F.append([lo + k, lo + j, hi + j, hi + k])
+        F.append([b0 + 16 + k, b0 + 16 + j, top])
     return V, F
 
 
@@ -339,9 +344,13 @@ def do_import(folder, m, opt, log):
     # veier, jernbane, egne veier og innkjøringer: tynne meshflater 8 cm over terrenget, 30 cm tykke
     if opt["roads"] and m.get("surfaces"):
         def road(f):
+            # hele veinettet som én solid flate 15 cm over terrenget, med kvartalene som hull
             pts = clean(f["pts"])
+            hs = [clean(h) for h in f.get("holes", []) if len(clean(h)) > 2]
             lv = round(min(p[2] for p in pts) - 0.3, 2)
-            return with_layer({"level": lv, "skirtType": "SolidBodyWithSkirt", "skirtLevel": 0.0, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p, 0.08 - lv) for p in pts]}, f.get("layer", "VEI"))
+            d = {"level": lv, "skirtType": "SolidBodyWithSkirt", "skirtLevel": 0.0, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p, 0.15 - lv) for p in pts]}
+            hs and d.update(holes=[{"polygonCoordinates": [c3(p, 0.15 - lv) for p in h]} for h in hs])
+            return with_layer(d, f.get("layer", "VEI"))
         items = [road(f) for f in m["surfaces"] if len(clean(f.get("pts", []))) > 2]
         g = find_surface(["Asfalt", "Asphalt", "Vei", "Road", "Paving"])
         g and [it.update(topMaterial={"overridden": True, "attributeId": {"guid": g}}) for it in items]
@@ -387,11 +396,21 @@ def do_import(folder, m, opt, log):
 
     # murer, støttemurer, hekker, gjerder og master
     if opt.get("details", True):
-        walls = [body(*box(w["a"], w["b"], w.get("t", 0.3), w["z0"], w["z1"]), w.get("layer", "MUR")) for w in m.get("walls", [])]
-        walls += [body(*box(f["a"], f["b"], 0.05, f["z"], f["z"] + f.get("h", 1.2)), "GJERDE") for f in m.get("fences", [])]
-        nS = sum(1 for w in m.get("walls", []) if w.get("layer") == "STOTTEMUR")
-        nH = sum(1 for w in m.get("walls", []) if w.get("layer") == "HEKK")
-        walls and run(f"Lager {nS} støttemurer, {len(m.get('walls', [])) - nS - nH} murer, {nH} hekker og {len(m.get('fences', []))} gjerder …", "CreateMorphs", "morphsData", walls, 80)
+        def run_body(segs, t, zf):
+            # én Morph per hel mur/hekk/gjerde: en boks per bit, satt sammen
+            V, F = [], []
+            for q in segs:
+                z0, z1 = zf(q)
+                v, f = box(q["a"], q["b"], t, z0, z1)
+                F += [[i + len(V) for i in ff] for ff in f]
+                V += v
+            return V, F
+        W = m.get("walls", [])
+        walls = [body(*run_body(w["segs"] if "segs" in w else [w], w.get("t", 0.3), lambda q: (q["z0"], q["z1"])), w.get("layer", "MUR")) for w in W]
+        walls += [body(*run_body(f["segs"] if "segs" in f else [f], 0.05, lambda q, h=f.get("h", 1.2): (q["z"], q["z"] + h)), "GJERDE") for f in m.get("fences", [])]
+        nS = sum(1 for w in W if w.get("layer") == "STOTTEMUR")
+        nH = sum(1 for w in W if w.get("layer") == "HEKK")
+        walls and run(f"Lager {nS} støttemurer, {len(W) - nS - nH} murer, {nH} hekker og {len(m.get('fences', []))} gjerder …", "CreateMorphs", "morphsData", walls, 60)
         masts = []
         for ms in m.get("masts", []):
             x, y, z, h = ms["x"], ms["y"], ms["z"], ms.get("h", 8)
