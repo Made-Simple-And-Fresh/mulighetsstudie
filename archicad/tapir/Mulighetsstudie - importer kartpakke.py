@@ -316,9 +316,13 @@ def do_import(folder, m, opt, log):
     t = m.get("terrain", {})
     if opt["mesh"] and t.get("outline"):
         rows = t.get("rows")
-        subs = [{"coordinates": [{"x": p[0], "y": p[1], "z": p[2]} for p in r]} for r in rows] if rows else [{"coordinates": [{"x": p[0], "y": p[1], "z": s["z"]} for p in clean(s["pts"])]} for s in t.get("sublines", []) if len(s.get("pts", [])) > 1]
+        # meshens nivå legges 1,5 m under laveste punkt, og høydene regnes fra det nivået.
+        # Da blir terrenget en tynn, solid skive i stedet for en blokk helt ned til kote 0.
+        zs = [p[2] for p in t["outline"]] + ([p[2] for r in rows for p in r] if rows else [s["z"] for s in t.get("sublines", [])])
+        base = round(min(zs) - 1.5, 2) if zs else 0.0
+        subs = [{"coordinates": [{"x": p[0], "y": p[1], "z": p[2] - base} for p in r]} for r in rows] if rows else [{"coordinates": [{"x": p[0], "y": p[1], "z": s["z"] - base} for p in clean(s["pts"])]} for s in t.get("sublines", []) if len(s.get("pts", [])) > 1]
         log(f"Lager terreng som mesh ({len(subs)} {'rader fra høydemodellen' if rows else 'høydekurver'}) …")
-        data = with_layer({"level": 0.0, "skirtType": "SolidBodyWithSkirt", "skirtLevel": 2.0, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p) for p in t["outline"]]}, "TERRENG")
+        data = with_layer({"level": base, "skirtType": "SolidBodyWithSkirt", "skirtLevel": 0.0, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p, -base) for p in t["outline"]]}, "TERRENG")
         g = find_surface(["Gress", "Grass", "Plen", "Lawn", "Terreng", "Terrain"])
         g and data.update(topMaterial={"overridden": True, "attributeId": {"guid": g}})
         try:
@@ -334,7 +338,11 @@ def do_import(folder, m, opt, log):
 
     # veier, jernbane, egne veier og innkjøringer: tynne meshflater 8 cm over terrenget, 30 cm tykke
     if opt["roads"] and m.get("surfaces"):
-        items = [with_layer({"level": 0.0, "skirtType": "WithSkirt", "skirtLevel": 0.3, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p, 0.08) for p in clean(f["pts"])]}, f.get("layer", "VEI")) for f in m["surfaces"] if len(f.get("pts", [])) > 2]
+        def road(f):
+            pts = clean(f["pts"])
+            lv = round(min(p[2] for p in pts) - 0.3, 2)
+            return with_layer({"level": lv, "skirtType": "SolidBodyWithSkirt", "skirtLevel": 0.0, "ridges": "AllSmooth", "floorIndex": 0, "polygonCoordinates": [c3(p, 0.08 - lv) for p in pts]}, f.get("layer", "VEI"))
+        items = [road(f) for f in m["surfaces"] if len(clean(f.get("pts", []))) > 2]
         g = find_surface(["Asfalt", "Asphalt", "Vei", "Road", "Paving"])
         g and [it.update(topMaterial={"overridden": True, "attributeId": {"guid": g}}) for it in items]
         run(f"Lager {len(items)} solide vei- og baneflater …", "CreateMeshes", "meshesData", items, 50)
