@@ -1,0 +1,14 @@
+{
+  "kommune": "Harstad",
+  "knr": "5503",
+  "oppdatert": "2026-12-21",
+  "kilde": "Harstad kommune, postliste og innsyn (innsynpluss.onacos.no/harstad). Bare saksmetadata, dokumentene er ikke lest.",
+  "saker": [
+    { "id": "h-2025-3510", "gnr": 91, "bnr": 61, "adr": "Nupsveien 966", "saksnr": "2025/3510", "aar": 2025, "tiltak": "Carport til låve", "type": "garasje", "fra": ["lnf"], "status": "behandling", "dato": "2025", "notat": "Sendt på høring, landbruk har gitt innspill. Ikke vedtak ennå." },
+    { "id": "h-2026-9537", "gnr": 91, "bnr": 56, "adr": "Nupsveien 898", "saksnr": "2026/9537", "aar": 2026, "tiltak": "Riving og ny fritidsbolig", "type": "fritid", "fra": ["lnf"], "status": "forhand", "dato": "2026-09-28", "notat": "Forhåndsuttalelse, kommunens svarbrev 28.09.2026." },
+    { "id": "h-2026-7243", "gnr": 91, "bnr": 55, "adr": "Nupsveien 894", "saksnr": "2026/7243", "aar": 2026, "tiltak": "Avklaringer om fritidsbolig", "type": "fritid", "fra": ["lnf"], "status": "forhand", "dato": "2026-11-05", "notat": "Svarbrev fra kommunen 05.11.2026." },
+    { "id": "h-2025-4775", "gnr": 91, "bnr": 3, "adr": "Nupsveien 850/972", "saksnr": "2025/4775", "aar": 2025, "tiltak": "Dispensasjon fra byggegrense mot Fv. 7740", "type": "annet", "fra": ["veg"], "status": "avsluttet", "dato": "2025-05-14", "notat": "Svar 14.05.2025, saken er avsluttet. Utfallet må leses i vedtaket." },
+    { "id": "h-2025-6311", "gnr": 91, "bnr": 3, "adr": "Nupsveien 850/972", "saksnr": "2025/6311", "aar": 2025, "tiltak": "Parkeringsanlegg og turstier med dispensasjon", "type": "annet", "fra": ["lnf", "skred"], "status": "behandling", "dato": "2026-12-03", "notat": "Kommunen ba 03.12.2026 om dokumentasjon av sikker byggegrunn og områdestabilitet." },
+    { "id": "h-2025-91-2", "gnr": 91, "bnr": 2, "adr": "", "saksnr": "", "aar": 2025, "tiltak": "Tidsbegrenset dispensasjon, lager for returasfalt", "type": "annet", "fra": ["lnf"], "status": "omgjort", "dato": "2026-02", "notat": "Innvilget som tidsbegrenset dispensasjon i 2025, omgjort i februar 2026." }
+  ]
+}
