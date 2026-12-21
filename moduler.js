@@ -221,6 +221,15 @@ async function M_locate(list) {
   }
 }
 function M_prec(k) {
+  const r = M_prec0(k),
+    N = D.mod.nabo;
+  if (N && ("none" === r.lvl || "mute" === r.lvl)) {
+    const nb = "strand" === k ? N.list.filter((e) => e.inBelt && e.same) : "veg" === k ? N.list.filter((e) => e.closerRoad && e.same) : [];
+    if (nb.length) return { ...r, lvl: "warn", txt: `Noe grunnlag: ${nb.length} nabo${nb.length > 1 ? "er" : ""} har bygg ${"strand" === k ? "i beltet" : "nærmere veien"}` };
+  }
+  return r;
+}
+function M_prec0(k) {
   const L2 = (D.mod.saker || []).filter((s) => (s.fra || []).includes(k));
   if (!L2.length) return { lvl: "none", txt: "Ingen kjente saker", n: 0, list: [] };
   const near = L2.filter((s) => s.dist != null && s.dist < 2500);
@@ -273,7 +282,7 @@ function M_sakerHTML() {
     meta = D.mod.sakMeta;
   const hrows = H.map((h) => {
     const p = M_prec(h.k);
-    return `<tr><td>${h.disp ? `<label class="mck"><input type="checkbox" data-disp="${h.k}" ${on[h.k] ? "checked" : ""}><span></span></label>` : ""}</td><td><b>${esc(h.n)}</b><div class="msub">${esc(h.law)}</div></td><td class="num">${h.a != null ? fmt(h.a) + " m²" : esc(h.note || "–")}</td><td>${h.disp ? M_chip(p.lvl, esc(p.txt)) : M_chip("mute", "Dokumentasjon")}</td></tr>`;
+    return `<tr><td>${h.disp ? `<label class="mck"><input type="checkbox" data-disp="${h.k}" ${on[h.k] ? "checked" : ""}><span></span></label>` : ""}</td><td><b>${esc(h.n)}</b><div class="msub">${esc(h.law)}</div></td><td class="num">${h.a != null ? fmt(h.a) + " m²" : esc(h.note || "–")}</td><td>${h.disp ? M_chip("none" === p.lvl ? "mute" : p.lvl, esc(p.txt)) : M_chip("mute", "Dokumentasjon")}</td></tr>`;
   }).join("");
   const srows = S.length
     ? S.map((s, i) => {
@@ -478,6 +487,22 @@ function M_rect(F, part) {
     pts = [a, b, [b[0] + s.n[0] * d, b[1] + s.n[1] * d], [a[0] + s.n[0] * d, a[1] + s.n[1] * d]];
   return { pts, g: M_polyLocal(pts), area: w * d };
 }
+// minste avstand (m) fra polygon til tomtegrensen, i lokale koordinater
+function M_edgeDist(g, plot) {
+  const A = P2(g).flat(1), B = P2(plot).flat(1);
+  const sd = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
+    let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  };
+  let m = 1 / 0;
+  A.forEach((ra) => B.forEach((rb) => {
+    ra.forEach((p) => { for (let i = 1; i < rb.length; i++) m = Math.min(m, sd(p, rb[i - 1], rb[i])); });
+    rb.forEach((p) => { for (let i = 1; i < ra.length; i++) m = Math.min(m, sd(p, ra[i - 1], ra[i])); });
+  }));
+  return m;
+}
 function M_others(baseI) {
   return D.F.bygg.filter((b, i) => i !== baseI);
 }
@@ -527,12 +552,11 @@ function M_tbEval() {
   const B = M_base(),
     F = M_frame(B.b),
     H = M_hind(),
-    plotLine = turf.polygonToLine(D.plot),
     nabo = D.params.nabo ?? 4,
     exist = M_myBlds().reduce((s, x) => s + x.b.area, 0);
   const parts = tb.parts.map((p, i) => {
     const r = M_rect(F, p),
-      dN = Geo.minDist(r.g, plotLine),
+      dN = M_edgeDist(r.g, D.plot),
       out = Geo.area(Geo.diff(r.g, D.plot)),
       hit = H.map((h) => ({ h, a: h.g ? Geo.area(Geo.inter(r.g, h.g)) : "strand" === h.k ? r.area : 0 })).filter((x) => x.a > 0.2),
       clash = M_others(B.i).filter((b) => Geo.area(Geo.inter(r.g, b.g)) > 0.2).length,
@@ -567,7 +591,7 @@ function M_tbResHTML(E) {
     x.out > 0.2 ? ok("bad", pre + `Går ${fmt(x.out)} m² utenfor tomtegrensen.`) : x.dN < 4 ? ok(x.dN < 1 ? "bad" : "warn", pre + `${M_fm(x.dN)} m fra nabogrensen. Under 4 m krever naboens skriftlige samtykke eller dispensasjon (pbl § 29-4).`) : ok("ok", pre + `${M_fm(x.dN)} m fra nærmeste nabogrense.`);
     x.clash && ok("bad", pre + "Kolliderer med et annet bygg.");
     x.roadD.forEach(({ rd, d }) => d < rd.setback && ok("warn", pre + `${M_fm(d)} m fra midten av ${esc(roadRef(rd))}, byggegrensen er ${rd.setback} m. Søk vegeier (veglova § 30).`));
-    x.hit.forEach(({ h, a }) => ok(h.disp ? "warn" : "info", pre + `${esc(h.n)}${a && h.g ? ` (${fmt(a)} m²)` : ""}: ${esc(h.law)}.`));
+    x.hit.filter(({ h }) => !("veg" === h.k && x.roadD.length)).forEach(({ h, a }) => ok(h.disp ? "warn" : "info", pre + `${esc(h.n)}${a && h.g ? ` (${fmt(a)} m²)` : ""}: ${esc(h.law)}.`));
   });
   null != maxB && maxB > 0 && !D.dispOnly
     ? ok(E.total > maxB ? "bad" : "ok", `Bebygd areal etter tilbygg ${fmt(E.total)} m², maks ${fmt(maxB)} m².`)
@@ -590,7 +614,7 @@ function M_tbHTML() {
     md = M_maxDepth(F, p.side, p.w, p.off || 0, B.i),
     R2 = M_tbResHTML(E);
   const roomSum = M_ROOMS.reduce((sm, [k, , def]) => sm + (tb.rooms[k] ? (tb.rooms[k] === true ? def : +tb.rooms[k]) : 0), 0);
-  const tabs = parts.map((x, i) => `<button data-tbpart="${i}" class="${i === tb.cur ? "on" : ""}">${esc(M_USE[x.p.use] ? M_USE[x.p.use].n.split(" ")[0] : "Del")} ${i + 1}</button>`).join("");
+  const tabs = parts.map((x, i) => `<button data-tbpart="${i}" class="${i === tb.cur ? "on" : ""}">${esc({ bod: "Bod", opph: "Rom", bad: "Bad", carport: "Carport", veranda: "Veranda" }[x.p.use] || "Del")} ${i + 1}</button>`).join("");
   return `<p class="lead">Tegn et tilbygg på eksisterende bygg og se med en gang hva som må til: avstander, dispensasjoner, søknadstype og hvordan det står seg mot naboene.</p>
   <div class="mbig" id="tbTop">${R2.top}</div>
   <p class="msub">Bygger på bygget som er ca. ${fmt(B.b.area)} m² (${M_fm(F.w)} × ${M_fm(F.d)} m). Klikk et annet bygg i kartet for å bytte.</p>
@@ -1139,6 +1163,7 @@ paneize = function () {
     setTimeout(async () => {
       try {
         await M_loadSaker();
+        await M_naboLoad().catch(() => {});
         M_dispDefaults();
         const g = $("#modGrid");
         g && ((g.outerHTML = M_gridHTML()), M_wireGrid());
