@@ -321,17 +321,262 @@ function H_details(R, roofZ, zS, th) {
   return out;
 }
 
+
+// ---------- datadrevet tak: takflatene finnes direkte i laserdata ----------
+// Arbeidsflyt: 1) høyder i 0,5 m-ruter inne i omrisset, 2) lokale plan og regionvekst (samme helning og høyde
+// = samme takflate), 3) slå sammen like flater, gi alle ruter en flate, 4) tak som ruter på flatenes plan,
+// klippet mot omrisset, med loddrette sprang der flatene ligger i ulik høyde (taksprang, høye og lave deler).
+function H_dataRoof(ring, zG, zS) {
+  const r = 0.5, xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]),
+    x0 = Math.min(...xs) - r, y0 = Math.min(...ys) - r,
+    nx = Math.ceil((Math.max(...xs) + r - x0) / r), ny = Math.ceil((Math.max(...ys) + r - y0) / r);
+  if (nx * ny > 60000) return null;
+  const N = nx * ny, Z = new Float32Array(N).fill(NaN), use = new Uint8Array(N), cov = new Uint8Array(N),
+    cx = (i) => x0 + (i + 0.5) * r, cy = (j) => y0 + (j + 0.5) * r, RR = ring.concat([ring[0]]);
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, x = cx(i), y = cy(j), inn = pip([x, y], RR), ed = H_edgeDist([x, y], ring);
+      if (!inn && ed > 0.4) continue;
+      cov[k] = 1;
+      if (!inn || ed < 0.3) continue;
+      const q = [zS(x - 0.12, y - 0.12), zS(x + 0.12, y - 0.12), zS(x - 0.12, y + 0.12), zS(x + 0.12, y + 0.12)].filter((v) => v == v).sort((a, b) => a - b);
+      if (q.length < 2) continue;
+      const z = (q[(q.length - 1) >> 1] + q[q.length >> 1]) / 2;
+      z - zG(x, y) > 1.5 && ((Z[k] = z), (use[k] = 1));
+    }
+  const nUse = use.reduce((a, b) => a + b, 0);
+  if (nUse < 16) return null;
+  // lokale plan (5×5) – helning og avvik per rute
+  const A = new Float32Array(N), B = new Float32Array(N), Rs = new Float32Array(N).fill(9);
+  const fit = (P) => {
+    const n = P.length;
+    if (n < 3) return null;
+    let sx = 0, sy = 0, sz = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0;
+    P.forEach(([x, y, z]) => ((sx += x), (sy += y), (sz += z), (sxx += x * x), (syy += y * y), (sxy += x * y), (sxz += x * z), (syz += y * z)));
+    const mx = sx / n, my = sy / n, mz = sz / n, cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my, cxz = sxz / n - mx * mz, cyz = syz / n - my * mz, d = cxx * cyy - cxy * cxy;
+    if (Math.abs(d) < 1e-9) return { a: 0, b: 0, mx, my, mz, rms: 0 };
+    const a = (cxz * cyy - cyz * cxy) / d, b = (cyz * cxx - cxz * cxy) / d;
+    let e = 0;
+    P.forEach(([x, y, z]) => (e += (z - (mz + a * (x - mx) + b * (y - my))) ** 2));
+    return { a, b, mx, my, mz, rms: Math.sqrt(e / n) };
+  };
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      if (!use[k]) continue;
+      const P = [];
+      for (let dj = -2; dj <= 2; dj++)
+        for (let di = -2; di <= 2; di++) {
+          const ii = i + di, jj = j + dj, kk = jj * nx + ii;
+          ii >= 0 && jj >= 0 && ii < nx && jj < ny && use[kk] && Math.abs(Z[kk] - Z[k]) < 0.8 && P.push([di * r, dj * r, Z[kk]]);
+        }
+      const f = fit(P);
+      f && P.length >= 8 && ((A[k] = f.a), (B[k] = f.b), (Rs[k] = f.rms));
+    }
+  // regionvekst
+  const lab = new Int32Array(N).fill(-1), regs = [];
+  const order = [...Array(N).keys()].filter((k) => use[k] && Rs[k] < 0.12).sort((p, q) => Rs[p] - Rs[q]);
+  for (const sd of order) {
+    if (lab[sd] >= 0) continue;
+    const id = regs.length, cells = [sd], st = [sd];
+    let pl = { a: A[sd], b: B[sd], mx: cx(sd % nx), my: cy((sd / nx) | 0), mz: Z[sd] };
+    lab[sd] = id;
+    const pz = (x, y) => pl.mz + pl.a * (x - pl.mx) + pl.b * (y - pl.my);
+    let next = 16;
+    while (st.length) {
+      const q = st.pop(), i = q % nx, j = (q / nx) | 0;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const ii = i + di, jj = j + dj, kk = jj * nx + ii;
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || !use[kk] || lab[kk] >= 0) continue;
+        if (Math.abs(Z[kk] - pz(cx(ii), cy(jj))) > 0.18) continue;
+        if (Rs[kk] < 0.3 && Math.hypot(A[kk] - pl.a, B[kk] - pl.b) > 0.18) continue;
+        lab[kk] = id;
+        cells.push(kk);
+        st.push(kk);
+        if (cells.length >= next) {
+          next *= 2;
+          const f = fit(cells.map((c) => [cx(c % nx), cy((c / nx) | 0), Z[c]]));
+          f && (pl = f);
+        }
+      }
+    }
+    if (cells.length < 12) {
+      cells.forEach((c) => (lab[c] = -1));
+      continue;
+    }
+    const f = fit(cells.map((c) => [cx(c % nx), cy((c / nx) | 0), Z[c]])) || pl;
+    regs.push({ id, cells, pl: f });
+  }
+  if (!regs.length) return null;
+  const pzR = (g, x, y) => g.pl.mz + g.pl.a * (x - g.pl.mx) + g.pl.b * (y - g.pl.my);
+  // slå sammen nabo-flater med samme plan (flate tak blir ofte delt)
+  const par = regs.map((g, i) => i), fnd = (i) => (par[i] === i ? i : (par[i] = fnd(par[i])));
+  for (let k = 0; k < N; k++) {
+    const g = lab[k];
+    if (g < 0) continue;
+    const i = k % nx, j = (k / nx) | 0;
+    for (const [di, dj] of [[1, 0], [0, 1]]) {
+      const kk = (j + dj) * nx + i + di;
+      if (i + di >= nx || j + dj >= ny) continue;
+      const h = lab[kk];
+      if (h < 0 || fnd(h) === fnd(g)) continue;
+      const G1 = regs[g], G2 = regs[h], x = cx(i), y = cy(j);
+      Math.abs(pzR(G1, x, y) - pzR(G2, x, y)) < 0.15 && Math.hypot(G1.pl.a - G2.pl.a, G1.pl.b - G2.pl.b) < 0.06 && (par[fnd(h)] = fnd(g));
+    }
+  }
+  const M = {};
+  regs.forEach((g, i) => (M[fnd(i)] = M[fnd(i)] || []).push(...g.cells));
+  let R2 = Object.values(M).map((cells) => {
+    const f = fit(cells.map((c) => [cx(c % nx), cy((c / nx) | 0), Z[c]]));
+    // robust: ny tilpasning uten de verste rutene
+    const keep = cells.filter((c) => Math.abs(Z[c] - (f.mz + f.a * (cx(c % nx) - f.mx) + f.b * (cy((c / nx) | 0) - f.my))) < 0.3);
+    const f2 = fit(keep.map((c) => [cx(c % nx), cy((c / nx) | 0), Z[c]])) || f;
+    // nesten flatt = flatt
+    if (Math.hypot(f2.a, f2.b) < 0.05) {
+      const zz = keep.map((c) => Z[c]).sort((a, b) => a - b);
+      (f2.a = 0), (f2.b = 0), (f2.mz = zz[zz.length >> 1]);
+    }
+    return { cells, pl: f2 };
+  });
+  R2.sort((a, b) => b.cells.length - a.cells.length);
+  lab.fill(-1);
+  R2.forEach((g, i) => g.cells.forEach((c) => (lab[c] = i)));
+  // alle ruter i omrisset får en flate: nærmeste merkede nabo som passer best
+  for (let pass = 0; pass < 60; pass++) {
+    let ch = 0;
+    const L2 = lab.slice();
+    for (let k = 0; k < N; k++) {
+      if (!cov[k] || lab[k] >= 0) continue;
+      const i = k % nx, j = (k / nx) | 0;
+      let best = -1, be = 1 / 0;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        const ii = i + di, jj = j + dj, kk = jj * nx + ii;
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || lab[kk] < 0) continue;
+        const e = use[k] ? Math.abs(Z[k] - pzR(R2[lab[kk]], cx(i), cy(j))) : 0;
+        e < be && ((be = e), (best = lab[kk]));
+      }
+      best >= 0 && ((L2[k] = best), ch++);
+    }
+    lab.set(L2);
+    if (!ch) break;
+  }
+  // takflater som ruter, klippet mot omrisset
+  const V = [], tris = [], steps = [], vk = {};
+  const zc = (g, x, y) => pzR(R2[g], x, y);
+  const vert = (x, y, z) => (V.push([x, y, z]), V.length - 1);
+  const sq = (i, j) => [[x0 + i * r, y0 + j * r], [x0 + (i + 1) * r, y0 + j * r], [x0 + (i + 1) * r, y0 + (j + 1) * r], [x0 + i * r, y0 + (j + 1) * r]];
+  const inRing = (p) => pip(p, RR);
+  let ringLL = null;
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, g = lab[k];
+      if (g < 0 || !cov[k]) continue;
+      const S2 = sq(i, j);
+      if (S2.every(inRing) && H_edgeDist([cx(i), cy(j)], ring) > 0.36) {
+        const id = S2.map((p) => vert(p[0], p[1], zc(g, p[0], p[1])));
+        tris.push([id[0], id[1], id[2]], [id[0], id[2], id[3]]);
+      } else {
+        // kantrute: klipp mot omrisset
+        ringLL = ringLL || turf.polygon([[...ring.map(LL), LL(ring[0])]]);
+        const I = safe(() => turf.intersect(turf.polygon([[...S2.map(LL), LL(S2[0])]]), ringLL));
+        if (!I) continue;
+        P2(I).forEach((poly) => {
+          const pts = poly[0].slice(0, -1);
+          if (pts.length < 3 || Math.abs(H_area(pts)) < 1e-4) return;
+          const id = pts.map((p) => vert(p[0], p[1], zc(g, p[0], p[1])));
+          THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p[0], p[1])), []).forEach((t) => tris.push([id[t[0]], id[t[1]], id[t[2]]]));
+        });
+      }
+    }
+  // loddrette sprang mellom flater i ulik høyde
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, g = lab[k];
+      if (g < 0 || !cov[k]) continue;
+      [[1, 0], [0, 1]].forEach(([di, dj]) => {
+        const ii = i + di, jj = j + dj;
+        if (ii >= nx || jj >= ny) return;
+        const kk = jj * nx + ii, h = lab[kk];
+        if (h < 0 || h === g || !cov[kk]) return;
+        const e1 = di ? [x0 + ii * r, y0 + j * r] : [x0 + i * r, y0 + jj * r], e2 = di ? [x0 + ii * r, y0 + (j + 1) * r] : [x0 + (i + 1) * r, y0 + jj * r];
+        if (!inRing([(e1[0] + e2[0]) / 2, (e1[1] + e2[1]) / 2])) return;
+        const a1 = zc(g, ...e1), a2 = zc(g, ...e2), b1 = zc(h, ...e1), b2 = zc(h, ...e2);
+        if (Math.max(Math.abs(a1 - b1), Math.abs(a2 - b2)) < 0.08) return;
+        const id = [vert(...e1, a1), vert(...e2, a2), vert(...e2, b2), vert(...e1, b1)];
+        steps.push([id[0], id[1], id[2]], [id[0], id[2], id[3]]);
+      });
+    }
+  // høyde på taket i et punkt: flaten i ruta (nærmeste merkede rute utenfor)
+  const roofZ = (x, y) => {
+    let i = Math.floor((x - x0) / r), j = Math.floor((y - y0) / r);
+    i = Math.max(0, Math.min(nx - 1, i));
+    j = Math.max(0, Math.min(ny - 1, j));
+    let k = j * nx + i;
+    if (lab[k] < 0) {
+      let bd = 1 / 0;
+      for (let d = 1; d < 6 && bd === 1 / 0; d++)
+        for (let dj = -d; dj <= d; dj++)
+          for (let di = -d; di <= d; di++) {
+            const ii = i + di, jj = j + dj, kk = jj * nx + ii;
+            if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || lab[kk] < 0) continue;
+            const dd = di * di + dj * dj;
+            dd < bd && ((bd = dd), (k = kk));
+          }
+      if (lab[k] < 0) return NaN;
+    }
+    return zc(lab[k], x, y);
+  };
+  // avvik mot laserdata (for valg av metode)
+  let e = 0, n = 0;
+  for (let k = 0; k < N; k++) if (use[k] && lab[k] >= 0) (e += Math.abs(Z[k] - zc(lab[k], cx(k % nx), cy((k / nx) | 0)))), n++;
+  const areaOf = (g) => g.cells.length * r * r, tot = R2.reduce((s2, g) => s2 + areaOf(g), 0),
+    flatA = R2.filter((g) => !g.pl.a && !g.pl.b).reduce((s2, g) => s2 + areaOf(g), 0),
+    levels = new Set(R2.filter((g) => !g.pl.a && !g.pl.b && areaOf(g) > 8).map((g) => Math.round(g.pl.mz * 2) / 2)).size,
+    pitch = R2.filter((g) => (g.pl.a || g.pl.b) && areaOf(g) > 4).map((g) => [Math.round((Math.atan(Math.hypot(g.pl.a, g.pl.b)) * 180) / Math.PI), areaOf(g)]);
+  return { V, tris, steps, roofZ, mae: n ? e / n : 9, flatShare: tot ? flatA / tot : 0, levels, pitch, nFlater: R2.length, zTop: Math.max(...V.map((v) => v[2])) };
+}
+// samme avviksmål for modelltaket, så metodene kan sammenlignes
+function H_mae(ring, roofZ, zS, zG) {
+  const RR = ring.concat([ring[0]]), xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+  let e = 0, n = 0;
+  for (let x = Math.min(...xs) + 0.25; x < Math.max(...xs); x += 0.5)
+    for (let y = Math.min(...ys) + 0.25; y < Math.max(...ys); y += 0.5) {
+      if (!pip([x, y], RR) || H_edgeDist([x, y], ring) < 0.3) continue;
+      const z = zS(x, y);
+      if (!(z == z) || z - zG(x, y) < 1.5) continue;
+      const m = roofZ(x, y);
+      m == m && ((e += Math.abs(z - m)), n++);
+    }
+  return n ? e / n : 9;
+}
+
 // ---------- hovedfunksjon: detaljert hus ----------
 function H_mesh(b, zG, zS, hDef) {
   const S = H_set(), th = HUS.th;
   let ring = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1)));
   if (ring.length < 3) return null;
-  const m = roofModel(ring, zG, zS, hDef);
-  if (!m) return null;
-  const roofTris = m.F.slice(m.wallF, m.roofEnd),
-    roofZ = H_roofFn(m.V, roofTris),
+  let m = null;
+  try {
+    m = roofModel(ring, zG, zS, hDef);
+  } catch (e) {}
+  // to metoder: rene takformer (modell) og takflater målt direkte (data). Velg den som passer laserdata best;
+  // modellen foretrekkes når den er nesten like god (rene møner og gavler).
+  const MR = m ? { V: m.V, tris: m.F.slice(m.wallF, m.roofEnd), steps: [] } : null;
+  MR && ((MR.roofZ = H_roofFn(MR.V, MR.tris)), (MR.mae = m.parts.some((p) => p.guess) ? 9 : H_mae(ring, MR.roofZ, zS, zG)));
+  let DR = null;
+  try {
+    DR = H_dataRoof(ring, zG, zS);
+  } catch (e) {
+    console.warn(e);
+  }
+  const useData = !!DR && (!MR || DR.mae + 0.1 < MR.mae || (MR.mae > 0.3 && DR.mae < MR.mae));
+  if (!MR && !DR) return null;
+  const C = useData ? DR : MR,
+    roofTris = C.tris,
+    roofZ = C.roofZ,
     V = [], Fm = [], Fw = [], Fd = [], Fr = [], Fu = [], Fdr = [];
-  const ov = S.ov,
+  // flate tak har som regel ikke takutstikk
+  const ov = useData && DR.flatShare > 0.6 ? 0 : S.ov,
     wallR = H_offsetLocal(ring, ov) || H_inset(b, ov) || ring,
     realOv = wallR === ring ? 0 : ov;
   // vegger: tett langs veggen, topp = undersiden av takplaten
@@ -352,10 +597,12 @@ function H_mesh(b, zG, zS, hDef) {
   }
   // tak: flatene fra takmodellen, pluss underside og vindski/sternbord langs takkanten
   const rb = V.length;
-  m.V.forEach((v) => V.push(v.slice()));
+  C.V.forEach((v) => V.push(v.slice()));
   roofTris.forEach((t) => Fr.push([rb + t[0], rb + t[1], rb + t[2]]));
+  // taksprang (vegg mellom høy og lav del)
+  C.steps.forEach((t) => Fw.push([rb + t[0], rb + t[1], rb + t[2]]));
   const ub = V.length;
-  m.V.forEach((v) => V.push([v[0], v[1], v[2] - th]));
+  C.V.forEach((v) => V.push([v[0], v[1], v[2] - th]));
   roofTris.forEach((t) => Fu.push([ub + t[0], ub + t[2], ub + t[1]]));
   const ER = H_dense(ring, roofZ),
     en = ER.length,
@@ -402,33 +649,37 @@ function H_mesh(b, zG, zS, hDef) {
   const F = [...Fm, ...Fw, ...Fd, ...Fr, ...Fdr, ...Fu, ...Fb],
     g1 = Fm.length, g2 = g1 + Fw.length, wallF = g2 + Fd.length, g4 = wallF + Fr.length + Fdr.length, roofEnd = g4 + Fu.length;
   const top = Math.max(...V.map((q) => q[2]));
-  const P0 = m.parts[0] || {};
+  const pitchFromTris = () => {
+    const A2 = [];
+    roofTris.forEach((t) => {
+      const a = C.V[t[0]], b2 = C.V[t[1]], c = C.V[t[2]],
+        u1 = [b2[0] - a[0], b2[1] - a[1], b2[2] - a[2]], u2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        n2 = [u1[1] * u2[2] - u1[2] * u2[1], u1[2] * u2[0] - u1[0] * u2[2], u1[0] * u2[1] - u1[1] * u2[0]],
+        l = Math.hypot(...n2), ang = (Math.acos(Math.min(1, Math.abs(n2[2]) / (l || 1))) * 180) / Math.PI;
+      l > 1e-4 && A2.push([Math.round(ang), l / 2]);
+    });
+    const W = {};
+    A2.forEach(([g, w]) => (W[Math.round(g / 2) * 2] = (W[Math.round(g / 2) * 2] || 0) + w));
+    const tot = A2.reduce((s2, x) => s2 + x[1], 0);
+    return Object.entries(W).filter(([g, w]) => w > 0.15 * tot).sort((x, y) => y[1] - x[1]).slice(0, 2).map(([g]) => +g);
+  };
+  const dType = () =>
+    DR.flatShare > 0.85 ? (DR.levels > 1 ? `flatt tak i ${DR.levels} høyder` : "flatt tak") : DR.flatShare > 0.3 ? "sammensatt tak (flatt og skrått)" : `skrått tak med ${DR.nFlater} takflater`;
   return {
     V, F, wallF, roofEnd, top, gmin,
     grp: { mur: [0, g1], wall: [g1, g2], det: [g2, wallF], roof: [wallF, g4], under: [g4, roofEnd] },
     hus: {
-      type: [...new Set(m.parts.map((p) => p.type))].join(" + "),
-      pitch: (() => {
-        const A = [];
-        roofTris.forEach((t) => {
-          const a = m.V[t[0]], b2 = m.V[t[1]], c = m.V[t[2]],
-            u1 = [b2[0] - a[0], b2[1] - a[1], b2[2] - a[2]], u2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
-            n2 = [u1[1] * u2[2] - u1[2] * u2[1], u1[2] * u2[0] - u1[0] * u2[2], u1[0] * u2[1] - u1[1] * u2[0]],
-            l = Math.hypot(...n2), ang = (Math.acos(Math.min(1, Math.abs(n2[2]) / (l || 1))) * 180) / Math.PI;
-          l > 0.05 && A.push([Math.round(ang), l / 2]);
-        });
-        const W = {};
-        A.forEach(([g, w]) => (W[Math.round(g / 2) * 2] = (W[Math.round(g / 2) * 2] || 0) + w));
-        const tot = A.reduce((s2, x) => s2 + x[1], 0);
-        return Object.entries(W).filter(([g, w]) => w > 0.15 * tot).sort((x, y) => y[1] - x[1]).slice(0, 2).map(([g]) => +g);
-      })(),
+      type: useData ? dType() : [...new Set(m.parts.map((p) => p.type))].join(" + "),
+      metode: useData ? "data" : "modell",
+      avvik: C.mae,
+      pitch: pitchFromTris().filter((g) => g > 2),
       eave: Math.min(...zt) + th - gmin,
-      ridge: m.top - gmin,
+      ridge: (useData ? DR.zTop : m.top) - gmin,
       floorOver: floor - gmin,
       ov: realOv,
       pipes, arker,
-      guess: m.parts.some((p) => p.guess),
-      parts: m.parts.length,
+      guess: !useData && m.parts.some((p) => p.guess),
+      parts: useData ? DR.nFlater : m.parts.length,
     },
   };
 }
@@ -672,7 +923,7 @@ function H_factsHTML() {
     .sort((a, b) => b.area - a.area)
     .map((b) => {
       const h = b._hus;
-      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<br><span>Takfot ca. ${fm1(h.eave)} m og møne ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}</span></div>`;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<br><span>${h.metode === "data" ? "Takflatene er målt direkte i laserdata" : "Takform tilpasset laserdata"}, avvik ca. ${fmt(100 * h.avvik)} cm. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}</span></div>`;
     })
     .join("");
   return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
