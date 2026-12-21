@@ -9,12 +9,27 @@
 // 6) takfarge fra flyfotoet, kledning og takstein som tekstur
 
 const HUS = { res: 0.25, th: 0.22 };
+const H_store = {
+  get(k, d) {
+    try {
+      const v = JSON.parse(localStorage.getItem(k) || "null");
+      return v == null ? d : v;
+    } catch (e) {
+      return d;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch (e) {}
+  },
+};
 const H_DEF = { ov: 0.5, wall: "#efece5", clad: "ligg", roof: "foto" };
 const H_COL = { hvit: "#efece5", lysgrå: "#c9cbc6", grå: "#8f9390", antrasitt: "#45484a", svart: "#2a2b2c", rød: "#8e2f25", okergul: "#d2a24c", brun: "#6b4a32", grønn: "#5d6b52" };
 const H_ROOF = { foto: "Fra flyfoto", svart: "#2b2c2e", grå: "#5f6264", rød: "#8a3b2b", brun: "#5a4334", grønn: "#4f6248" };
 const H_key = () => "ms_hus_" + studyKey();
 function H_set() {
-  D._husSet = D._husSet || { ...H_DEF, ...M_store.get(H_key(), {}) };
+  D._husSet = D._husSet || { ...H_DEF, ...H_store.get(H_key(), {}) };
   return D._husSet;
 }
 function H_own(b) {
@@ -143,6 +158,89 @@ function H_inset(b, ov) {
   const r = typeof rdp === "function" ? rdp(R.slice(0, -1), 0.04) : R.slice(0, -1);
   return r.length >= 3 && Math.abs(H_area(r)) > 4 ? H_ccw(r) : null;
 }
+
+// rett opp omrisset: fjern doble punkter og trappetrinn, og la vegger som nesten følger
+// hovedretningen bli helt rette og vinkelrette (slik husene faktisk er bygget)
+function H_lineX(p1, d1, p2, d2) {
+  const cr = d1[0] * d2[1] - d1[1] * d2[0];
+  if (Math.abs(cr) < 0.08) return null;
+  const t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / cr;
+  return [p1[0] + t * d1[0], p1[1] + t * d1[1]];
+}
+function H_ok(R, R0, tolA) {
+  if (!R || R.length < 3) return !1;
+  const a = Math.abs(H_area(R)), a0 = Math.abs(H_area(R0));
+  if (!(a > 0.5 * a0 * (1 - tolA)) || a > a0 * (1 + tolA)) return !1;
+  try {
+    return !turf.kinks(turf.polygon([[...R, R[0]]])).features.length;
+  } catch (e) {
+    return !1;
+  }
+}
+function H_regular(R0) {
+  let R = [];
+  R0.forEach((p) => (!R.length || Math.hypot(p[0] - R[R.length - 1][0], p[1] - R[R.length - 1][1]) > 0.05) && R.push(p));
+  R.length > 2 && Math.hypot(R[0][0] - R[R.length - 1][0], R[0][1] - R[R.length - 1][1]) < 0.05 && R.pop();
+  if (R.length < 3) return R0;
+  typeof rdp === "function" && (R = rdp(R.concat([R[0]]), 0.15).slice(0, -1));
+  R = R.length >= 3 ? H_ccw(R) : R0;
+  const base = R;
+  try {
+    const th = rfAxis(R), E = [];
+    for (let i = 0; i < R.length; i++) {
+      const a = R[i], b = R[(i + 1) % R.length], L2 = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L2 < 0.01) continue;
+      let ang = Math.atan2(b[1] - a[1], b[0] - a[0]), d = (((ang - th) * 180) / Math.PI) % 90;
+      d < -45 && (d += 90);
+      d > 45 && (d -= 90);
+      Math.abs(d) < 12 && (ang -= (d * Math.PI) / 180);
+      E.push({ m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d: [Math.cos(ang), Math.sin(ang)], L: L2, a });
+    }
+    // slå sammen etterfølgende parallelle kanter (samme linje)
+    const M = [];
+    E.forEach((e) => {
+      const q = M[M.length - 1];
+      if (q && Math.abs(q.d[0] * e.d[1] - q.d[1] * e.d[0]) < 0.02 && q.d[0] * e.d[0] + q.d[1] * e.d[1] > 0) {
+        const w = q.L + e.L;
+        q.m = [(q.m[0] * q.L + e.m[0] * e.L) / w, (q.m[1] * q.L + e.m[1] * e.L) / w];
+        q.L = w;
+      } else M.push({ ...e });
+    });
+    const out = [];
+    for (let i = 0; i < M.length; i++) {
+      const p = M[(i - 1 + M.length) % M.length], c = M[i], x = H_lineX(p.m, p.d, c.m, c.d);
+      out.push(x || c.a);
+    }
+    const r2 = out.filter((p, i) => Math.hypot(p[0] - out[(i + 1) % out.length][0], p[1] - out[(i + 1) % out.length][1]) > 0.2);
+    if (H_ok(r2, base, 0.12)) return H_ccw(r2);
+  } catch (e) {}
+  return base;
+}
+// trekk veggene inn under takutstikket (parallelle linjer, skarpe hjørner)
+function H_offsetLocal(R, d) {
+  if (!(d > 0.05)) return null;
+  const n = R.length, L2 = [];
+  for (let i = 0; i < n; i++) {
+    const a = R[i], b = R[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, dir = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+    L2.push({ p: [a[0] - dir[1] * d, a[1] + dir[0] * d], d: dir });
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const p = L2[(i - 1 + n) % n], c = L2[i];
+    out.push(H_lineX(p.p, p.d, c.p, c.d) || c.p);
+  }
+  const a0 = Math.abs(H_area(R)), a1 = Math.abs(H_area(out));
+  let per = 0;
+  for (let i = 0; i < n; i++) per += Math.hypot(R[(i + 1) % n][0] - R[i][0], R[(i + 1) % n][1] - R[i][1]);
+  const exp = a0 - per * d;
+  if (!(exp > 4) || Math.abs(a1 - exp) > 0.25 * exp) return null;
+  try {
+    if (turf.kinks(turf.polygon([[...out, out[0]]])).features.length) return null;
+  } catch (e) {
+    return null;
+  }
+  return H_ccw(out);
+}
 function H_pipR(p, R) {
   return pip(p, R.concat([R[0]]));
 }
@@ -226,7 +324,7 @@ function H_details(R, roofZ, zS, th) {
 // ---------- hovedfunksjon: detaljert hus ----------
 function H_mesh(b, zG, zS, hDef) {
   const S = H_set(), th = HUS.th;
-  let ring = H_ccw(P2(b.g)[0][0].slice(0, -1));
+  let ring = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1)));
   if (ring.length < 3) return null;
   const m = roofModel(ring, zG, zS, hDef);
   if (!m) return null;
@@ -234,7 +332,7 @@ function H_mesh(b, zG, zS, hDef) {
     roofZ = H_roofFn(m.V, roofTris),
     V = [], Fm = [], Fw = [], Fd = [], Fr = [], Fu = [], Fdr = [];
   const ov = S.ov,
-    wallR = H_inset(b, ov) || ring,
+    wallR = H_offsetLocal(ring, ov) || H_inset(b, ov) || ring,
     realOv = wallR === ring ? 0 : ov;
   // vegger: tett langs veggen, topp = undersiden av takplaten
   const WR = H_dense(wallR, (x, y) => roofZ(x, y) - th),
@@ -310,7 +408,20 @@ function H_mesh(b, zG, zS, hDef) {
     grp: { mur: [0, g1], wall: [g1, g2], det: [g2, wallF], roof: [wallF, g4], under: [g4, roofEnd] },
     hus: {
       type: [...new Set(m.parts.map((p) => p.type))].join(" + "),
-      pitch: m.parts.filter((p) => "flat" !== p.m).map((p) => Math.round((Math.atan(p.s || 0) * 180) / Math.PI)),
+      pitch: (() => {
+        const A = [];
+        roofTris.forEach((t) => {
+          const a = m.V[t[0]], b2 = m.V[t[1]], c = m.V[t[2]],
+            u1 = [b2[0] - a[0], b2[1] - a[1], b2[2] - a[2]], u2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            n2 = [u1[1] * u2[2] - u1[2] * u2[1], u1[2] * u2[0] - u1[0] * u2[2], u1[0] * u2[1] - u1[1] * u2[0]],
+            l = Math.hypot(...n2), ang = (Math.acos(Math.min(1, Math.abs(n2[2]) / (l || 1))) * 180) / Math.PI;
+          l > 0.05 && A.push([Math.round(ang), l / 2]);
+        });
+        const W = {};
+        A.forEach(([g, w]) => (W[Math.round(g / 2) * 2] = (W[Math.round(g / 2) * 2] || 0) + w));
+        const tot = A.reduce((s2, x) => s2 + x[1], 0);
+        return Object.entries(W).filter(([g, w]) => w > 0.15 * tot).sort((x, y) => y[1] - x[1]).slice(0, 2).map(([g]) => +g);
+      })(),
       eave: Math.min(...zt) + th - gmin,
       ridge: m.top - gmin,
       floorOver: floor - gmin,
@@ -579,7 +690,7 @@ function H_wireFacts() {
       (el.onchange = () => {
         const S = H_set();
         S[k] = numV ? +el.value : el.value;
-        M_store.set(H_key(), S);
+        H_store.set(H_key(), S);
         (D.F.bygg || []).forEach((b) => delete b._hus);
         R3 ? init3D() : H_compute();
         H_compute();
