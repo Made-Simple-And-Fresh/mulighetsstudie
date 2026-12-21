@@ -447,7 +447,7 @@ bldMesh = function (b, zG, zS) {
           const v = H_at(G, x, y, G.s);
           return v == v ? v + off : zS ? zS(x, y) : NaN;
         };
-        const me = H_mesh(b, zG, zHR, b.h || (b.lev ? 3 * b.lev : 6));
+        const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
         if (me) {
           b._hus = me.hus;
           return me;
