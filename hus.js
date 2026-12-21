@@ -42,9 +42,9 @@ function H_own(b) {
 // ---------- høyoppløselige laserdata rundt husene på tomta ----------
 async function H_load() {
   if (!D || !D.F || !D.F.bygg || D._hr !== undefined) return D._hr;
-  D._hr = null;
   const own = D.F.bygg.filter(H_own);
   if (!own.length) return null;
+  D._hr = null;
   const P = own.flatMap((b) => P2(b.g).flat(2)),
     pad = 6,
     x0 = Math.floor(Math.min(...P.map((p) => p[0])) - pad),
@@ -722,8 +722,23 @@ function H_compute() {
   });
 }
 paneize = function () {
-  H_orig.paneize();
-  if (!D || !D.plot) return;
+  try {
+    H_orig.paneize();
+  } finally {
+    try {
+      H_pane();
+    } catch (e) {
+      console.warn(e);
+    }
+  }
+};
+function H_pane(tries = 0) {
+  if (!D || !D.plot || !$("#pSecs")) return;
+  // byggene kan komme litt etter første visning: prøv igjen
+  if (!(D.F.bygg || []).some(H_own) && tries < 10) {
+    const d0 = D;
+    return void setTimeout(() => D === d0 && H_pane(tries + 1), 2500);
+  }
   if (!$("#modCssH")) {
     const st = document.createElement("style");
     st.id = "modCssH";
@@ -745,7 +760,7 @@ paneize = function () {
       R3 && init3D();
     });
   }
-};
+}
 // kamera rett på huset
 const H_init3D0 = init3D;
 init3D = function () {
