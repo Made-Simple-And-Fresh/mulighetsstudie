@@ -660,6 +660,7 @@ function M_wireTB() {
   const P = () => tb.parts[tb.cur] || tb.parts[0];
   const upd = debounce(() => {
     M_save();
+    typeof H_tb3D === "function" && H_tb3D();
     drawMap(!0);
     M_render("tilbygg", !0);
   }, 90);
@@ -669,6 +670,7 @@ function M_wireTB() {
     if (!E) return;
     const R2 = M_tbResHTML(E),
       p = P();
+    typeof H_tb3D === "function" && H_tb3D();
     $("#tbTop") && ($("#tbTop").innerHTML = R2.top);
     $("#tbRes") && ($("#tbRes").innerHTML = R2.res);
     $("#tbMd") && ($("#tbMd").textContent = ` · plass til ca. ${M_fm(M_maxDepth(E.F, p.side, p.w, p.off || 0, E.B.i))} m før 4-metersgrensen`);

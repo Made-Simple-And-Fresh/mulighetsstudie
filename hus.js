@@ -1,0 +1,654 @@
+"use strict";
+// ===== Huset på tomta (v25): detaljert og mest mulig likt virkeligheten =====
+// Brukes på alle mulighetsstudier, for byggene som står på tomta:
+// 1) egne laserdata i 0,25 m oppløsning (DOM og DTM fra hoydedata.no) rundt husene
+// 2) takform tilpasset på de fine dataene (saltak, valm, pult, L/T-hus)
+// 3) takutstikk: FKB-omrisset er takkanten, veggene trekkes inn under taket
+// 4) takplate med vindski/sternbord, grunnmur på skrått terreng
+// 5) piper og arker funnet i laserdata (det som stikker opp av takflaten)
+// 6) takfarge fra flyfotoet, kledning og takstein som tekstur
+
+const HUS = { res: 0.25, th: 0.22 };
+const H_DEF = { ov: 0.5, wall: "#efece5", clad: "ligg", roof: "foto" };
+const H_COL = { hvit: "#efece5", lysgrå: "#c9cbc6", grå: "#8f9390", antrasitt: "#45484a", svart: "#2a2b2c", rød: "#8e2f25", okergul: "#d2a24c", brun: "#6b4a32", grønn: "#5d6b52" };
+const H_ROOF = { foto: "Fra flyfoto", svart: "#2b2c2e", grå: "#5f6264", rød: "#8a3b2b", brun: "#5a4334", grønn: "#4f6248" };
+const H_key = () => "ms_hus_" + studyKey();
+function H_set() {
+  D._husSet = D._husSet || { ...H_DEF, ...M_store.get(H_key(), {}) };
+  return D._husSet;
+}
+function H_own(b) {
+  if (!D || !D.plot || !b || !b.g) return !1;
+  if (b.on) return !0;
+  const a = b.area || Geo.area(b.g);
+  return a > 6 && Geo.area(Geo.inter(b.g, Geo.buffer(D.plot, 1.5) || D.plot)) > 0.4 * a;
+}
+
+// ---------- høyoppløselige laserdata rundt husene på tomta ----------
+async function H_load() {
+  if (!D || !D.F || !D.F.bygg || D._hr !== undefined) return D._hr;
+  D._hr = null;
+  const own = D.F.bygg.filter(H_own);
+  if (!own.length) return null;
+  const P = own.flatMap((b) => P2(b.g).flat(2)),
+    pad = 6,
+    x0 = Math.floor(Math.min(...P.map((p) => p[0])) - pad),
+    x1 = Math.ceil(Math.max(...P.map((p) => p[0])) + pad),
+    y0 = Math.floor(Math.min(...P.map((p) => p[1])) - pad),
+    y1 = Math.ceil(Math.max(...P.map((p) => p[1])) + pad);
+  if ((x1 - x0) * (y1 - y0) > 300 * 300) return null;
+  const res = HUS.res,
+    W = Math.round((x1 - x0) / res),
+    H = Math.round((y1 - y0) / res),
+    u = (s) =>
+      `https://hoydedata.no/arcgis/rest/services/${s}/ImageServer/exportImage?` +
+      new URLSearchParams({ bbox: [x0 + O[0], y0 + O[1], x1 + O[0], y1 + O[1]].join(","), bboxSR: 25833, imageSR: 25833, size: W + "," + H, format: "bsq", pixelType: "F32", noData: "-9999", interpolation: "RSP_BilinearInterpolation", f: "image" }),
+    parse = (b) => {
+      if (!b || b.length < W * H * 4) return null;
+      const f = new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + W * H * 4));
+      let n = 0;
+      for (let i = 0; i < f.length; i++) f[i] > -500 && f[i] < 3e3 ? n++ : (f[i] = NaN);
+      return n > 0.5 * f.length ? f : null;
+    };
+  try {
+    const [dom, dtm] = await Promise.all([NET.get(u("DOM"), { type: "bin", timeout: 60 }), NET.get(u("DTM"), { type: "bin", timeout: 60 })]);
+    const s = parse(dom), z = parse(dtm);
+    if (!s || !z) return null;
+    D._hr = { x0, y1, res, W, H, s, z };
+  } catch (e) {
+    D._hr = null;
+  }
+  return D._hr;
+}
+function H_at(G, x, y, arr) {
+  const a = (x - G.x0) / G.res - 0.5,
+    b = (G.y1 - y) / G.res - 0.5,
+    i = Math.floor(a),
+    j = Math.floor(b);
+  if (i < 0 || j < 0 || i >= G.W - 1 || j >= G.H - 1) return NaN;
+  const u = a - i, v = b - j, W = G.W,
+    q = [arr[j * W + i], arr[j * W + i + 1], arr[(j + 1) * W + i], arr[(j + 1) * W + i + 1]],
+    w = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v];
+  let s = 0, t = 0;
+  q.forEach((z, k) => z == z && ((s += z * w[k]), (t += w[k])));
+  return t > 0 ? s / t : NaN;
+}
+
+// ---------- geometri-hjelpere ----------
+const H_area = (R) => {
+  let a = 0;
+  for (let i = 0; i < R.length; i++) {
+    const p = R[i], q = R[(i + 1) % R.length];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return a / 2;
+};
+function H_ccw(R) {
+  return H_area(R) < 0 ? R.slice().reverse() : R;
+}
+function H_roofFn(V, tris) {
+  const T = tris.map((t) => [V[t[0]], V[t[1]], V[t[2]]]);
+  const bb = T.map((t) => [Math.min(t[0][0], t[1][0], t[2][0]), Math.min(t[0][1], t[1][1], t[2][1]), Math.max(t[0][0], t[1][0], t[2][0]), Math.max(t[0][1], t[1][1], t[2][1])]);
+  return (x, y) => {
+    let best = -1 / 0, near = null, nd = 1 / 0;
+    for (let k = 0; k < T.length; k++) {
+      const [a, b, c] = T[k], B = bb[k];
+      if (x < B[0] - 0.02 || x > B[2] + 0.02 || y < B[1] - 0.02 || y > B[3] + 0.02) continue;
+      const d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+      if (Math.abs(d) < 1e-9) continue;
+      const l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d,
+        l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d,
+        l3 = 1 - l1 - l2;
+      if (l1 >= -1e-3 && l2 >= -1e-3 && l3 >= -1e-3) best = Math.max(best, l1 * a[2] + l2 * b[2] + l3 * c[2]);
+    }
+    if (best > -1 / 0) return best;
+    // utenfor alle trekanter: nærmeste hjørne
+    T.forEach((t) => t.forEach((p) => {
+      const d = (p[0] - x) ** 2 + (p[1] - y) ** 2;
+      d < nd && ((nd = d), (near = p[2]));
+    }));
+    return near;
+  };
+}
+// tett punkter langs en ring og behold bare knekkpunktene i høyden
+function H_dense(R, zf, step = 0.25) {
+  const out = [];
+  for (let i = 0; i < R.length; i++) {
+    const a = R[i], b = R[(i + 1) % R.length], L2 = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L2 / step)), seg = [];
+    for (let k = 0; k <= n; k++) {
+      const t = k / n, p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      seg.push([p[0], p[1], zf(p[0], p[1]), t * L2]);
+    }
+    // forenkle: fjern punkter som ligger på rett linje i (s, z)
+    let keep = seg.slice();
+    for (let it = 0; it < 3; it++) {
+      const nk = [keep[0]];
+      for (let k = 1; k < keep.length - 1; k++) {
+        const p = nk[nk.length - 1], q = keep[k], r = keep[k + 1], t = (q[3] - p[3]) / Math.max(1e-6, r[3] - p[3]);
+        Math.abs(q[2] - (p[2] + t * (r[2] - p[2]))) > 0.03 && nk.push(q);
+      }
+      nk.push(keep[keep.length - 1]);
+      keep = nk;
+    }
+    keep.slice(0, -1).forEach((p) => out.push([p[0], p[1]]));
+  }
+  return out;
+}
+function H_inset(b, ov) {
+  if (!(ov > 0.05)) return null;
+  const g = Geo.buffer(b.g, -ov);
+  if (!g) return null;
+  const R = P2(g).map((p) => p[0]).sort((a, c) => Math.abs(H_area(c)) - Math.abs(H_area(a)))[0];
+  if (!R || R.length < 4) return null;
+  const r = typeof rdp === "function" ? rdp(R.slice(0, -1), 0.04) : R.slice(0, -1);
+  return r.length >= 3 && Math.abs(H_area(r)) > 4 ? H_ccw(r) : null;
+}
+function H_pipR(p, R) {
+  return pip(p, R.concat([R[0]]));
+}
+function H_edgeDist(p, R) {
+  let m = 1 / 0;
+  for (let i = 0; i < R.length; i++) m = Math.min(m, segDist(p, R[i], R[(i + 1) % R.length]));
+  return m;
+}
+
+// ---------- piper og arker: det som stikker opp av takflaten ----------
+function H_details(R, roofZ, zS, th) {
+  const xs = R.map((p) => p[0]), ys = R.map((p) => p[1]), res = HUS.res,
+    x0 = Math.min(...xs), y0 = Math.min(...ys), nx = Math.ceil((Math.max(...xs) - x0) / res), ny = Math.ceil((Math.max(...ys) - y0) / res);
+  if (nx * ny > 250000) return [];
+  const M = new Int8Array(nx * ny), Z = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const x = x0 + (i + 0.5) * res, y = y0 + (j + 0.5) * res;
+      if (!H_pipR([x, y], R) || H_edgeDist([x, y], R) < 0.35) continue;
+      const z = zS(x, y), r = z - roofZ(x, y);
+      r == r && r > 0.6 && ((M[j * nx + i] = 1), (Z[j * nx + i] = z));
+    }
+  const seen = new Uint8Array(nx * ny), comps = [];
+  for (let k = 0; k < M.length; k++) {
+    if (!M[k] || seen[k]) continue;
+    const st = [k], c = [];
+    seen[k] = 1;
+    while (st.length) {
+      const q = st.pop(), i = q % nx, j = (q / nx) | 0;
+      c.push(q);
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([di, dj]) => {
+        const ii = i + di, jj = j + dj, kk = jj * nx + ii;
+        ii >= 0 && jj >= 0 && ii < nx && jj < ny && M[kk] && !seen[kk] && ((seen[kk] = 1), st.push(kk));
+      });
+    }
+    comps.push(c);
+  }
+  const th0 = rfAxis(R), cs = Math.cos(th0), sn = Math.sin(th0), out = [];
+  comps.forEach((c) => {
+    const A = c.length * res * res;
+    if (A < 0.15 || A > 25) return;
+    const P = c.map((q) => {
+      const x = x0 + ((q % nx) + 0.5) * res, y = y0 + (((q / nx) | 0) + 0.5) * res;
+      return { x, y, a: x * cs + y * sn, b: -x * sn + y * cs, z: Z[q], r: Z[q] - roofZ(x, y) };
+    });
+    const a0 = Math.min(...P.map((p) => p.a)) - res / 2, a1 = Math.max(...P.map((p) => p.a)) + res / 2,
+      b0 = Math.min(...P.map((p) => p.b)) - res / 2, b1 = Math.max(...P.map((p) => p.b)) + res / 2,
+      fill = A / ((a1 - a0) * (b1 - b0)),
+      zs = P.map((p) => p.z).sort((p, q) => p - q),
+      mean = zs.reduce((s, z) => s + z, 0) / zs.length,
+      sd = Math.sqrt(zs.reduce((s, z) => s + (z - mean) ** 2, 0) / zs.length),
+      rmax = Math.max(...P.map((p) => p.r));
+    const back = (a, b) => [a * cs - b * sn, a * sn + b * cs];
+    if (A <= 2.5 && fill > 0.5 && rmax < 3.5 && sd < 0.45) {
+      // pipe: rett boks, minst 0,45 m
+      const ma = (a0 + a1) / 2, mb = (b0 + b1) / 2, wa = Math.max(0.45, a1 - a0), wb = Math.max(0.45, b1 - b0);
+      const C = [[ma - wa / 2, mb - wb / 2], [ma + wa / 2, mb - wb / 2], [ma + wa / 2, mb + wb / 2], [ma - wa / 2, mb + wb / 2]].map((q) => back(q[0], q[1]));
+      out.push({ k: "pipe", C, top: zs[Math.floor(0.85 * (zs.length - 1))] + 0.05, A });
+    } else if (A > 2.5 && fill > 0.55) {
+      // ark: takflaten på arken er et plan med lite avvik (trær er ujevne)
+      let sa = 0, sb = 0, sz = 0, saa = 0, sbb = 0, sab = 0, saz = 0, sbz = 0;
+      const n = P.length;
+      P.forEach((p) => ((sa += p.a), (sb += p.b), (sz += p.z), (saa += p.a * p.a), (sbb += p.b * p.b), (sab += p.a * p.b), (saz += p.a * p.z), (sbz += p.b * p.z)));
+      const ma = sa / n, mb = sb / n, mz = sz / n,
+        Caa = saa / n - ma * ma, Cbb = sbb / n - mb * mb, Cab = sab / n - ma * mb, Caz = saz / n - ma * mz, Cbz = sbz / n - mb * mz,
+        det = Caa * Cbb - Cab * Cab;
+      if (Math.abs(det) < 1e-9) return;
+      const ka = (Caz * Cbb - Cbz * Cab) / det, kb = (Cbz * Caa - Caz * Cab) / det,
+        pz = (a, b) => mz + ka * (a - ma) + kb * (b - mb),
+        rms = Math.sqrt(P.reduce((s, p) => s + (p.z - pz(p.a, p.b)) ** 2, 0) / n);
+      if (rms > 0.22 || Math.hypot(ka, kb) > 0.9) return;
+      const Q = [[a0, b0], [a1, b0], [a1, b1], [a0, b1]];
+      const C = Q.map((q) => back(q[0], q[1])), Zt = Q.map((q) => pz(q[0], q[1]));
+      if (Zt.some((z, i) => z < roofZ(C[i][0], C[i][1]) - 0.2) && Zt.every((z, i) => z < roofZ(C[i][0], C[i][1]) + 0.4)) return;
+      out.push({ k: "ark", C, Zt, A, rms });
+    }
+  });
+  return out;
+}
+
+// ---------- hovedfunksjon: detaljert hus ----------
+function H_mesh(b, zG, zS, hDef) {
+  const S = H_set(), th = HUS.th;
+  let ring = H_ccw(P2(b.g)[0][0].slice(0, -1));
+  if (ring.length < 3) return null;
+  const m = roofModel(ring, zG, zS, hDef);
+  if (!m) return null;
+  const roofTris = m.F.slice(m.wallF, m.roofEnd),
+    roofZ = H_roofFn(m.V, roofTris),
+    V = [], Fm = [], Fw = [], Fd = [], Fr = [], Fu = [], Fdr = [];
+  const ov = S.ov,
+    wallR = H_inset(b, ov) || ring,
+    realOv = wallR === ring ? 0 : ov;
+  // vegger: tett langs veggen, topp = undersiden av takplaten
+  const WR = H_dense(wallR, (x, y) => roofZ(x, y) - th),
+    zt = WR.map((p) => roofZ(p[0], p[1]) - th),
+    zg = WR.map((p) => zG(p[0], p[1])),
+    gmin = Math.min(...zg), gmax = Math.max(...zg),
+    floor = Math.min(gmax + 0.25, Math.min(...zt) - 2.1),
+    n = WR.length,
+    base = V.length;
+  WR.forEach((p, i) => V.push([p[0], p[1], Math.min(zg[i] - 0.3, floor - 0.05)]));
+  WR.forEach((p) => V.push([p[0], p[1], floor]));
+  WR.forEach((p, i) => V.push([p[0], p[1], Math.max(zt[i], floor + 0.3)]));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    Fm.push([base + i, base + j, base + n + j], [base + i, base + n + j, base + n + i]);
+    Fw.push([base + n + i, base + n + j, base + 2 * n + j], [base + n + i, base + 2 * n + j, base + 2 * n + i]);
+  }
+  // tak: flatene fra takmodellen, pluss underside og vindski/sternbord langs takkanten
+  const rb = V.length;
+  m.V.forEach((v) => V.push(v.slice()));
+  roofTris.forEach((t) => Fr.push([rb + t[0], rb + t[1], rb + t[2]]));
+  const ub = V.length;
+  m.V.forEach((v) => V.push([v[0], v[1], v[2] - th]));
+  roofTris.forEach((t) => Fu.push([ub + t[0], ub + t[2], ub + t[1]]));
+  const ER = H_dense(ring, roofZ),
+    en = ER.length,
+    eb = V.length;
+  ER.forEach((p) => V.push([p[0], p[1], roofZ(p[0], p[1]) - th]));
+  ER.forEach((p) => V.push([p[0], p[1], roofZ(p[0], p[1])]));
+  for (let i = 0; i < en; i++) {
+    const j = (i + 1) % en;
+    Fu.push([eb + i, eb + j, eb + en + j], [eb + i, eb + en + j, eb + en + i]);
+  }
+  // piper og arker
+  let pipes = 0, arker = 0;
+  try {
+    H_details(ring, roofZ, zS, th).forEach((d) => {
+      const C = d.C, k0 = V.length, zb = C.map((p) => roofZ(p[0], p[1]) - 0.1);
+      if ("pipe" === d.k) {
+        pipes++;
+        C.forEach((p, i) => V.push([p[0], p[1], zb[i]]));
+        C.forEach((p) => V.push([p[0], p[1], d.top]));
+        for (let i = 0; i < 4; i++) {
+          const j = (i + 1) % 4;
+          Fd.push([k0 + i, k0 + j, k0 + 4 + j], [k0 + i, k0 + 4 + j, k0 + 4 + i]);
+        }
+        Fd.push([k0 + 4, k0 + 5, k0 + 6], [k0 + 4, k0 + 6, k0 + 7]);
+      } else {
+        arker++;
+        C.forEach((p, i) => V.push([p[0], p[1], zb[i]]));
+        C.forEach((p, i) => V.push([p[0], p[1], d.Zt[i] - th]));
+        for (let i = 0; i < 4; i++) {
+          const j = (i + 1) % 4;
+          Fw.push([k0 + i, k0 + j, k0 + 4 + j], [k0 + i, k0 + 4 + j, k0 + 4 + i]);
+        }
+        const k1 = V.length;
+        C.forEach((p, i) => V.push([p[0], p[1], d.Zt[i]]));
+        Fdr.push([k1, k1 + 1, k1 + 2], [k1, k1 + 2, k1 + 3]);
+      }
+    });
+  } catch (e) {}
+  // bunn
+  const bb = V.length;
+  WR.forEach((p, i) => V.push([p[0], p[1], Math.min(zg[i] - 0.3, floor - 0.05)]));
+  const Fb = [];
+  THREE.ShapeUtils.triangulateShape(WR.map((p) => new THREE.Vector2(p[0], p[1])), []).forEach((t) => Fb.push([bb + t[0], bb + t[2], bb + t[1]]));
+  const F = [...Fm, ...Fw, ...Fd, ...Fr, ...Fdr, ...Fu, ...Fb],
+    g1 = Fm.length, g2 = g1 + Fw.length, wallF = g2 + Fd.length, g4 = wallF + Fr.length + Fdr.length, roofEnd = g4 + Fu.length;
+  const top = Math.max(...V.map((q) => q[2]));
+  const P0 = m.parts[0] || {};
+  return {
+    V, F, wallF, roofEnd, top, gmin,
+    grp: { mur: [0, g1], wall: [g1, g2], det: [g2, wallF], roof: [wallF, g4], under: [g4, roofEnd] },
+    hus: {
+      type: [...new Set(m.parts.map((p) => p.type))].join(" + "),
+      pitch: m.parts.filter((p) => "flat" !== p.m).map((p) => Math.round((Math.atan(p.s || 0) * 180) / Math.PI)),
+      eave: Math.min(...zt) + th - gmin,
+      ridge: m.top - gmin,
+      floorOver: floor - gmin,
+      ov: realOv,
+      pipes, arker,
+      guess: m.parts.some((p) => p.guess),
+      parts: m.parts.length,
+    },
+  };
+}
+
+// ---------- kobling mot app.js: alle bygg på tomta går via det detaljerte huset ----------
+const H_orig = { bldMesh, add3DBuildings, paneize, bsakHTML };
+bldMesh = function (b, zG, zS) {
+  if (H_own(b) && D._hr) {
+    try {
+      const G = D._hr, R = P2(b.g)[0][0],
+        cx = R.reduce((s, p) => s + p[0], 0) / R.length, cy = R.reduce((s, p) => s + p[1], 0) / R.length,
+        gHR = H_at(G, cx, cy, G.z),
+        off = zG(cx, cy) - gHR;
+      if (off == off) {
+        const zHR = (x, y) => {
+          const v = H_at(G, x, y, G.s);
+          return v == v ? v + off : zS ? zS(x, y) : NaN;
+        };
+        const me = H_mesh(b, zG, zHR, b.h || (b.lev ? 3 * b.lev : 6));
+        if (me) {
+          b._hus = me.hus;
+          return me;
+        }
+      }
+    } catch (e) {
+      console.warn("Detaljert hus feilet", e);
+    }
+  }
+  return H_orig.bldMesh(b, zG, zS);
+};
+
+// teksturer (hvit base, fargen kommer fra materialet)
+function H_tex(kind) {
+  HUS.tx = HUS.tx || {};
+  if (HUS.tx[kind]) return HUS.tx[kind];
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const x = c.getContext("2d");
+  x.fillStyle = "#fff";
+  x.fillRect(0, 0, 256, 256);
+  if ("ligg" === kind || "staa" === kind) {
+    // kledning: bord på ca. 0,18 m (256 px = 2,56 m)
+    for (let i = 0; i < 256; i += 18) {
+      x.fillStyle = "rgba(0,0,0,.16)";
+      "ligg" === kind ? x.fillRect(0, i, 256, 2) : x.fillRect(i, 0, 2, 256);
+      x.fillStyle = "rgba(255,255,255,.5)";
+      "ligg" === kind ? x.fillRect(0, i + 2, 256, 1) : x.fillRect(i + 2, 0, 1, 256);
+    }
+  } else if ("puss" === kind) {
+    for (let i = 0; i < 2500; i++) {
+      x.fillStyle = `rgba(0,0,0,${Math.random() * 0.05})`;
+      x.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+    }
+  } else if ("stein" === kind) {
+    // takstein/takplater: rader på ca. 0,34 m
+    for (let r = 0, j = 0; r < 256; r += 22, j++) {
+      x.fillStyle = "rgba(0,0,0,.28)";
+      x.fillRect(0, r, 256, 2);
+      x.fillStyle = "rgba(0,0,0,.10)";
+      x.fillRect(0, r + 2, 256, 5);
+      for (let k = (j % 2) * 10; k < 256; k += 20) x.fillRect(k, r, 1, 22);
+    }
+  } else if ("mur" === kind) {
+    for (let i = 0; i < 1800; i++) {
+      x.fillStyle = `rgba(0,0,0,${Math.random() * 0.08})`;
+      x.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return (HUS.tx[kind] = t);
+}
+// ikke-indeksert geometri med UV i meter (veggbord følger veggen, takrader følger fallet)
+function H_geom(V, F, mode, toPos, S) {
+  const pos = [], uv = [], sc = 1 / 2.56;
+  F.forEach((f) => {
+    const a = V[f[0]], b = V[f[1]], c = V[f[2]],
+      u1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], u2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+      nx = u1[1] * u2[2] - u1[2] * u2[1], ny = u1[2] * u2[0] - u1[0] * u2[2], nz = u1[0] * u2[1] - u1[1] * u2[0],
+      nl = Math.hypot(nx, ny, nz) || 1, h = Math.hypot(nx, ny);
+    [a, b, c].forEach((p) => {
+      pos.push(...toPos(p));
+      if ("wall" === mode) {
+        const t = h > 1e-6 ? [-ny / h, nx / h] : [1, 0];
+        uv.push((p[0] * t[0] + p[1] * t[1]) * sc, p[2] * sc);
+      } else {
+        const d = h > 1e-6 ? [nx / h, ny / h] : [0, 1], cz = Math.max(0.35, Math.abs(nz) / nl);
+        uv.push((p[0] * -d[1] + p[1] * d[0]) * sc, ((p[0] * d[0] + p[1] * d[1]) / cz) * sc);
+      }
+    });
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
+  return g;
+}
+// takfarge: snittfargen i flyfotoet inne på taket (grønt betyr trær, da brukes en nøytral farge)
+async function H_roofColor(b) {
+  try {
+    const c = await getTex("foto"), e = texExt(), x = c.getContext("2d"), R = H_inset(b, 0.8) || H_ccw(P2(b.g)[0][0].slice(0, -1));
+    const xs = R.map((p) => p[0]), ys = R.map((p) => p[1]);
+    let r = 0, g = 0, bl = 0, n = 0;
+    const img = x.getImageData(0, 0, c.width, c.height).data;
+    for (let X = Math.min(...xs); X < Math.max(...xs); X += 0.5)
+      for (let Y = Math.min(...ys); Y < Math.max(...ys); Y += 0.5) {
+        if (!H_pipR([X, Y], R)) continue;
+        const px = Math.floor(((X - e.x0) / e.w) * c.width), py = Math.floor(((e.y1 - Y) / e.h) * c.height);
+        if (px < 0 || py < 0 || px >= c.width || py >= c.height) continue;
+        const k = 4 * (py * c.width + px);
+        r += img[k]; g += img[k + 1]; bl += img[k + 2]; n++;
+      }
+    if (n < 6) return null;
+    (r /= n), (g /= n), (bl /= n);
+    if (g > r + 12 && g > bl + 6) return null;
+    return new THREE.Color(r / 255, g / 255, bl / 255);
+  } catch (e) {
+    return null;
+  }
+}
+add3DBuildings = function (s, m) {
+  const own = D.F.bygg.filter(H_own);
+  if (!own.length || !D._hr) return H_orig.add3DBuildings(s, m);
+  // de andre byggene som før (vi tegner bare husene på tomta selv)
+  const keep = D.F.bygg;
+  D.F.bygg = keep.filter((b) => !H_own(b));
+  try {
+    H_orig.add3DBuildings(s, m);
+  } finally {
+    D.F.bygg = keep;
+  }
+  const S = H_set(),
+    d = m(0, 0) - zAt(0, 0),
+    zS = D.Tdom ? (x, y) => zAt(x, y, D.Tdom) + d : null,
+    toPos = (v) => [v[0], v[2], -v[1]],
+    edgeM = new THREE.LineBasicMaterial({ color: 0x2f2d2a, transparent: !0, opacity: 0.6 }),
+    clad = S.clad || "ligg",
+    wallM = new THREE.MeshLambertMaterial({ color: new THREE.Color(S.wall), map: H_tex(clad), side: THREE.DoubleSide }),
+    murM = new THREE.MeshLambertMaterial({ color: 0x9c9d98, map: H_tex("mur"), side: THREE.DoubleSide }),
+    detM = new THREE.MeshLambertMaterial({ color: 0x5b4c46, side: THREE.DoubleSide }),
+    undM = new THREE.MeshLambertMaterial({ color: 0xf2f0ea, side: THREE.DoubleSide }),
+    roofM = new THREE.MeshLambertMaterial({ color: new THREE.Color(H_ROOF[S.roof] && "foto" !== S.roof ? H_ROOF[S.roof] : "#55575a"), map: H_tex("stein"), side: THREE.DoubleSide });
+  own.forEach((b) => {
+    let me;
+    try {
+      me = bldMesh(b, m, zS);
+    } catch (e) {
+      me = null;
+    }
+    if (!me) return;
+    const add = (F, mat, mode, edges) => {
+      if (!F.length) return;
+      const g = H_geom(me.V, F, mode, toPos, S),
+        o = new THREE.Mesh(g, mat);
+      o.castShadow = o.receiveShadow = !0;
+      s.add(o);
+      edges && s.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 28), edgeM));
+    };
+    if (me.grp) {
+      const G = me.grp, sl = (r) => me.F.slice(r[0], r[1]);
+      add(sl(G.mur), murM, "wall", !0);
+      add(sl(G.wall), wallM, "wall", !0);
+      add(sl(G.det), detM, "wall", !0);
+      add(sl(G.roof), roofM, "roof", !0);
+      add(sl(G.under), undM, "wall", !1);
+      "foto" === S.roof && H_roofColor(b).then((c) => c && (roofM.color.copy(c), (roofM.needsUpdate = !0)));
+    } else {
+      add(me.F.slice(0, me.wallF), wallM, "wall", !0);
+      add(me.F.slice(me.wallF, me.roofEnd), roofM, "roof", !0);
+    }
+  });
+  D._s3 = s;
+  D._m3 = m;
+  H_tb3D();
+};
+
+// tilbygget fra Tilbygg-modulen i 3D (enkelt volum med pulttak, carport åpen)
+function H_tb3D() {
+  const s = D._s3, m = D._m3;
+  if (!s || !m) return;
+  D._tbGrp && (s.remove(D._tbGrp), D._tbGrp.traverse((x) => x.geometry && x.geometry.dispose()));
+  if (!D.mod || !D.mod.tb || !D.mod.tb.parts || typeof M_tbEval !== "function") return;
+  let E = null;
+  try {
+    E = M_tbEval();
+  } catch (e) {}
+  if (!E) return;
+  const grp = new THREE.Group(), S = H_set(),
+    toPos = (v) => [v[0], v[2], -v[1]],
+    wallM = new THREE.MeshLambertMaterial({ color: new THREE.Color(S.wall), map: H_tex(S.clad || "ligg"), side: THREE.DoubleSide }),
+    roofM = new THREE.MeshLambertMaterial({ color: 0x4a4c4f, map: H_tex("stein"), side: THREE.DoubleSide }),
+    newM = new THREE.LineBasicMaterial({ color: 0x6d4aa8 }),
+    hus = E.B.b._hus;
+  E.parts.forEach((x) => {
+    const C = x.r.pts, s0 = x.side,
+      gz = C.map((p) => m(p[0], p[1])),
+      g0 = Math.max(...gz) + 0.2,
+      eaveAbs = hus ? Math.min(g0 + 2.6 * (x.p.et === "2" ? 2 : 1), (Math.min(...gz) + hus.eave) - 0.3) : g0 + 2.6,
+      wallH = x.p.use === "carport" ? 2.4 : Math.max(2.4, eaveAbs - g0),
+      fall = x.p.use === "carport" ? 0.05 : 0.18,
+      // C[0],C[1] ligger mot huset, C[2],C[3] ute: taket faller utover
+      zTop = [g0 + wallH, g0 + wallH, g0 + wallH - fall * x.p.d, g0 + wallH - fall * x.p.d],
+      V = [], Fw = [], Fr = [];
+    C.forEach((p, i) => V.push([p[0], p[1], gz[i] - 0.2]));
+    C.forEach((p, i) => V.push([p[0], p[1], zTop[i]]));
+    if (x.p.use !== "carport")
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        Fw.push([i, j, 4 + j], [i, 4 + j, 4 + i]);
+      }
+    else
+      C.forEach((p, i) => {
+        // stolper
+        const k = V.length, q = 0.08, dz = gz[i] - 0.2, tz = zTop[i];
+        [[-q, -q], [q, -q], [q, q], [-q, q]].forEach((o) => V.push([p[0] + o[0], p[1] + o[1], dz]));
+        [[-q, -q], [q, -q], [q, q], [-q, q]].forEach((o) => V.push([p[0] + o[0], p[1] + o[1], tz]));
+        for (let a = 0; a < 4; a++) {
+          const b = (a + 1) % 4;
+          Fw.push([k + a, k + b, k + 4 + b], [k + a, k + 4 + b, k + 4 + a]);
+        }
+      });
+    const k = V.length;
+    C.forEach((p, i) => V.push([p[0], p[1], zTop[i] + 0.2]));
+    Fr.push([k, k + 1, k + 2], [k, k + 2, k + 3]);
+    const gW = H_geom(V, Fw, "wall", toPos), gR = H_geom(V, Fr, "roof", toPos);
+    [new THREE.Mesh(gW, wallM), new THREE.Mesh(gR, roofM)].forEach((o) => ((o.castShadow = o.receiveShadow = !0), grp.add(o)));
+    grp.add(new THREE.LineSegments(new THREE.EdgesGeometry(gW, 28), newM));
+    grp.add(new THREE.LineSegments(new THREE.EdgesGeometry(gR, 28), newM));
+  });
+  s.add(grp);
+  D._tbGrp = grp;
+}
+
+// ---------- panel: fakta om huset og innstillinger for 3D ----------
+function H_factsHTML() {
+  const own = (D.F.bygg || []).filter((b) => H_own(b) && b._hus);
+  if (!own.length) return D._hr === null ? "" : `<p class="msub" id="husFacts">Henter laserdata i 0,25 m for huset …</p>`;
+  const S = H_set();
+  const rows = own
+    .sort((a, b) => b.area - a.area)
+    .map((b) => {
+      const h = b._hus;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<br><span>Takfot ca. ${fm1(h.eave)} m og møne ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}</span></div>`;
+    })
+    .join("");
+  return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
+  <p class="msub" style="margin:0 0 6px">Laget fra laserdata i 0,25 m med takutstikk, piper og grunnmur. Tallene er målt fra laserdata og bør kontrolleres ved oppmåling.</p>${rows}
+  <div class="hset"><label>Fasade<select id="hsWall">${Object.entries(H_COL).map(([k, v]) => `<option value="${v}" ${S.wall === v ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+  <label>Kledning<select id="hsClad"><option value="ligg" ${S.clad === "ligg" ? "selected" : ""}>liggende</option><option value="staa" ${S.clad === "staa" ? "selected" : ""}>stående</option><option value="puss" ${S.clad === "puss" ? "selected" : ""}>puss / glatt</option></select></label>
+  <label>Tak<select id="hsRoof">${Object.entries(H_ROOF).map(([k, v]) => `<option value="${k}" ${S.roof === k ? "selected" : ""}>${"foto" === k ? v.toLowerCase() : k}</option>`).join("")}</select></label>
+  <label>Takutstikk<select id="hsOv">${[0, 0.3, 0.5, 0.7, 0.9].map((v) => `<option value="${v}" ${+S.ov === v ? "selected" : ""}>${fm1(v)} m</option>`).join("")}</select></label></div>
+  <button class="ib" id="hs3d">Se huset i 3D</button></div>`;
+}
+function H_wireFacts() {
+  const ch = (id, k, numV) => {
+    const el = $("#" + id);
+    el &&
+      (el.onchange = () => {
+        const S = H_set();
+        S[k] = numV ? +el.value : el.value;
+        M_store.set(H_key(), S);
+        (D.F.bygg || []).forEach((b) => delete b._hus);
+        R3 ? init3D() : H_compute();
+        H_compute();
+        H_renderFacts();
+        toast("Huset er oppdatert i 3D");
+      });
+  };
+  ch("hsWall", "wall");
+  ch("hsClad", "clad");
+  ch("hsRoof", "roof");
+  ch("hsOv", "ov", !0);
+  $("#hs3d") && ($("#hs3d").onclick = () => (setView("3d"), setTimeout(() => R3 && R3.focusHouse && R3.focusHouse(), 300)));
+}
+function H_renderFacts() {
+  const el = $("#husFacts");
+  if (!el) return;
+  el.outerHTML = H_factsHTML() || '<div id="husFacts"></div>';
+  H_wireFacts();
+}
+// beregn husene (uten 3D) så tallene kan vises i panelet med en gang
+function H_compute() {
+  if (!D._hr) return;
+  const d = 0, zG = (x, y) => zAt(x, y);
+  D.F.bygg.filter(H_own).forEach((b) => {
+    if (b._hus) return;
+    try {
+      bldMesh(b, zG, D.Tdom ? (x, y) => zAt(x, y, D.Tdom) + d : null);
+    } catch (e) {}
+  });
+}
+paneize = function () {
+  H_orig.paneize();
+  if (!D || !D.plot) return;
+  if (!$("#modCssH")) {
+    const st = document.createElement("style");
+    st.id = "modCssH";
+    st.textContent = `.husf{margin:18px 0 6px}.husf .hf{font-size:13.5px;padding:7px 0;border-bottom:1px solid var(--line)}.husf .hf span{color:var(--muted);font-size:12.5px}
+.hset{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 6px}.hset label{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--muted)}
+.hset select{font:inherit;font-size:13.5px;color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:#fff}@media print{.hset,#hs3d{display:none}}`;
+    document.head.appendChild(st);
+  }
+  // fakta under nøkkeltallene (før detaljlisten)
+  const anchor = $("#modGrid") || $("#tfTeaser");
+  anchor && !$("#husFacts") && anchor.insertAdjacentHTML("afterend", H_factsHTML() || '<div id="husFacts"></div>');
+  H_wireFacts();
+  if (D._hr === undefined) {
+    H_load().then((G) => {
+      if (!G) return H_renderFacts();
+      H_compute();
+      H_renderFacts();
+      // 3D allerede åpen: bygg på nytt med det detaljerte huset
+      R3 && init3D();
+    });
+  }
+};
+// kamera rett på huset
+const H_init3D0 = init3D;
+init3D = function () {
+  H_init3D0();
+  if (!R3) return;
+  const rf = R3.refresh;
+  R3.refresh = function () {
+    rf.apply(this, arguments);
+    try {
+      H_tb3D();
+    } catch (e) {}
+  };
+  R3.focusHouse = () => {
+    const b = D.F.bygg.filter(H_own).sort((a, c) => c.area - a.area)[0];
+    b && R3.focus && R3.focus();
+  };
+};
