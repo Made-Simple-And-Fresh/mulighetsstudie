@@ -705,8 +705,14 @@ function H_wireFacts() {
   $("#hs3d") && ($("#hs3d").onclick = () => (setView("3d"), setTimeout(() => R3 && R3.focusHouse && R3.focusHouse(), 300)));
 }
 function H_renderFacts() {
-  const el = $("#husFacts");
-  if (!el) return;
+  let el = $("#husFacts");
+  if (!el) {
+    const anchor = $("#modGrid") || $("#tfTeaser");
+    if (!anchor) return;
+    anchor.insertAdjacentHTML("afterend", '<div id="husFacts"></div>');
+    el = $("#husFacts");
+  }
+  (D.F.bygg || []).some((b) => H_own(b) && !b._hus) && H_compute();
   el.outerHTML = H_factsHTML() || '<div id="husFacts"></div>';
   H_wireFacts();
 }
@@ -747,6 +753,8 @@ function H_pane(tries = 0) {
 .hset select{font:inherit;font-size:13.5px;color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:#fff}@media print{.hset,#hs3d{display:none}}`;
     document.head.appendChild(st);
   }
+  // byggene kan ha blitt byttet ut (justert mot laserdata): regn ut på nytt
+  D._hr && (D.F.bygg || []).some((b) => H_own(b) && !b._hus) && H_compute();
   // fakta under nøkkeltallene (før detaljlisten)
   const anchor = $("#modGrid") || $("#tfTeaser");
   anchor && !$("#husFacts") && anchor.insertAdjacentHTML("afterend", H_factsHTML() || '<div id="husFacts"></div>');
@@ -756,6 +764,8 @@ function H_pane(tries = 0) {
       if (!G) return H_renderFacts();
       H_compute();
       H_renderFacts();
+      const d0 = D;
+      setTimeout(() => D === d0 && H_renderFacts(), 6000);
       // 3D allerede åpen: bygg på nytt med det detaljerte huset
       R3 && init3D();
     });
