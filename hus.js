@@ -1357,6 +1357,14 @@ function H_fkbRoof(R, zG, zM) {
     const ea = H_ray(a, [-tx, -ty], R), eb = H_ray(b, [tx, ty], R);
     ea < 1.2 && ((a = [a[0] - tx * ea, a[1] - ty * ea]));
     eb < 1.2 && ((b = [b[0] + tx * eb, b[1] + ty * eb]));
+    // ende mot en vegg er gavl (taket slutter der), ellers valm. Et tydelig sprang ned i laserdata
+    // rett utenfor enden betyr også gavl mot en lavere del av huset
+    const drop = (p, sx, sy) => {
+      if (!zM) return !1;
+      const zi = zM(p[0] - sx * 0.4, p[1] - sy * 0.4), zo = zM(p[0] + sx * 1.2, p[1] + sy * 1.2);
+      return zi == zi && zo == zo && zi - zo > 1;
+    };
+    const gA = ea < 1.2 || drop(a, -tx, -ty), gB = eb < 1.2 || drop(b, tx, ty);
     const L2 = Math.hypot(b[0] - a[0], b[1] - a[1]), ws = [[], []];
     for (let k = 1; k <= 5; k++) {
       const p = [a[0] + ((b[0] - a[0]) * k) / 6, a[1] + ((b[1] - a[1]) * k) / 6];
@@ -1367,6 +1375,21 @@ function H_fkbRoof(R, zG, zM) {
     // halv takbredde: korteste side, så en sidefløy ikke gjør hovedtaket for bredt
     const w = Math.min(med(ws[0]) || 1 / 0, med(ws[1]) || 1 / 0);
     if (!(w > 0.8 && w < 12)) return;
+    // kommunekartet tegner også kvister, takopplett og delelinjer grått: der laserdata finnes,
+    // må linja være en topp (høyere enn begge sider) for å regnes som møne
+    if (zM) {
+      const dn = Math.min(1.5, 0.6 * w);
+      let ok = 0, all = 0;
+      for (let k = 1; k <= 7; k++) {
+        const p = [a[0] + ((b[0] - a[0]) * k) / 8, a[1] + ((b[1] - a[1]) * k) / 8],
+          zc = Math.max(zM(p[0], p[1]), zM(p[0] - ty * 0.25, p[1] + tx * 0.25), zM(p[0] + ty * 0.25, p[1] - tx * 0.25)),
+          z1 = zM(p[0] - ty * dn, p[1] + tx * dn), z2 = zM(p[0] + ty * dn, p[1] - tx * dn);
+        if (!(zc == zc && z1 == z1 && z2 == z2) || rel(p) < 1.5) continue;
+        all++;
+        zc - Math.max(z1, z2) > 0.2 && ok++;
+      }
+      if (all >= 3 && ok < 0.5 * all) return;
+    }
     // høyder fra laserdata langs mønet og ved takfoten
     const zr = [], ze = [];
     for (let s2 = 0.3; s2 < L2 - 0.3; s2 += 0.4) {
@@ -1384,7 +1407,7 @@ function H_fkbRoof(R, zG, zM) {
       pitch = (Math.atan2(Zr - Ze, w - 0.5) * 180) / Math.PI;
       (pitch < 8 || pitch > 55) && (pitch = NaN);
     }
-    RG.push({ a, b, L: L2, tx, ty, w, Zr, pitch });
+    RG.push({ a, b, L: L2, tx, ty, w, Zr, pitch, gA, gB });
   });
   if (!RG.length) return null;
   // takvinkel og takfot: målt der laserdata finnes, ellers fra resten av huset (eller vanlige verdier)
@@ -1396,21 +1419,29 @@ function H_fkbRoof(R, zG, zM) {
     r.pitch == r.pitch || (r.pitch = pDef);
     r.tp = Math.tan((r.pitch * Math.PI) / 180);
     r.est = !(r.Zr == r.Zr);
-    // takfoten minst like høy som vanlig takfot (laserdata kan være fra et eldre, lavere hus)
-    r.Zr = r.est ? zBase + eDef + r.tp * r.w : Math.max(r.Zr, zBase + eDef + r.tp * r.w);
+    // takfoten aldri under 2,3 m (laserdata kan være fra et eldre, lavere hus)
+    r.Zr = r.est ? zBase + eDef + r.tp * r.w : Math.max(r.Zr, zBase + 2.3 + r.tp * r.w);
   });
   const zFloor = zBase + eDef;
+  // hvert møne dekker sin del av huset: ut til takfoten på sidene, til gavlen eller som valm i endene.
+  // Deler uten møne (lave fløyer, flate tak) tar høyden fra laserdata der de finnes
   const z = (x, y) => {
-    let m = zFloor;
+    let m = -1 / 0;
     for (const r of RG) {
-      const dx = x - r.a[0], dy = y - r.a[1], u = dx * r.tx + dy * r.ty, v = Math.abs(-dx * r.ty + dy * r.tx),
-        d = Math.max(v, -u, u - r.L);
-      m = Math.max(m, r.Zr - r.tp * d);
+      const dx = x - r.a[0], dy = y - r.a[1], u = dx * r.tx + dy * r.ty, v = Math.abs(-dx * r.ty + dy * r.tx);
+      if (v > r.w + 0.6 || (r.gA && u < -0.4) || (r.gB && u > r.L + 0.4)) continue;
+      const d = Math.max(v, r.gA ? 0 : -u, r.gB ? 0 : u - r.L);
+      d <= r.w + 0.6 && (m = Math.max(m, r.Zr - r.tp * d));
     }
-    return m;
+    if (m > -1 / 0) return m;
+    if (zM) {
+      const v = zM(x, y);
+      if (v == v && v - zG(x, y) > 1.2) return v;
+    }
+    return zFloor;
   };
   const measured = RG.filter((r) => !r.est).length;
-  return { z, n: RG.length, measured, pitch: Math.round(pDef), eave: eDef, mae: zM && measured ? H_mae(R, z, zM, zG) : null };
+  return { z, n: RG.length, measured, pitch: Math.round(pDef), eave: eDef, mae: zM && measured ? H_mae(R, z, zM, zG) : null, RG };
 }
 
 const H_orig = { bldMesh, add3DBuildings, paneize, bsakHTML };
@@ -1461,7 +1492,7 @@ bldMesh = function (b, zG, zS) {
         };
         // egne mål for taket overstyrer laserdata
         const ovr = (H_set().ovr || {})[H_bkey(b)];
-        let fill = null, kart = null;
+        let fill = null, kart = null, kartAlt = null;
         if (ovr && ovr.form && "auto" !== ovr.form) {
           const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1)));
           zHR = H_synthZ(ringR, zG, ovr);
@@ -1475,7 +1506,7 @@ bldMesh = function (b, zG, zS) {
           // kommunekartet har mønelinjene: bruk dem når laserdataene mangler deler av huset, eller når de passer godt
           try {
             const fk = H_fkbRoof(H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), zG, zRaw), sh = fill ? fill.share : 0;
-            fk && (sh > 0.05 || !fk.measured || (fk.mae != null && fk.mae < 0.3)) && ((zHR = fk.z), (kart = fk));
+            fk && (sh > 0.05 || !fk.measured || (fk.mae != null && fk.mae < 0.3)) ? ((zHR = fk.z), (kart = fk)) : fk && fk.mae != null && (kartAlt = fk);
           } catch (e) {
             console.warn("Kommunekart-tak feilet", e);
           }
@@ -1487,7 +1518,13 @@ bldMesh = function (b, zG, zS) {
             fill.whole = fa ? "flyfoto" : "lengste side";
           }
         }
-        const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
+        const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6);
+        let me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
+        // rene takflater fra kommunekartet foretrekkes når de er nesten like nær laserdata som de målte flatene
+        if (me && kartAlt && kartAlt.mae <= me.hus.avvik + 0.25) {
+          const me2 = H_mesh(b, zG, kartAlt.z, Math.min(hd, ar < 40 ? 3.6 : 7.5));
+          me2 && ((me = me2), (kart = kartAlt));
+        }
         if (me) {
           fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share), fill.whole && ((me.hus.metode = "anslatt"), (me.hus.retning = fill.whole)));
           kart && ((me.hus.metode = "kart"), (me.hus.kart = { n: kart.n, measured: kart.measured, mae: kart.mae }), kart.mae != null && (me.hus.avvik = kart.mae));
