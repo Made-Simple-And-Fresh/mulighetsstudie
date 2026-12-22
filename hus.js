@@ -1364,8 +1364,9 @@ function H_fkbRoof(R, zG, zM) {
       ws[1].push(H_ray(p, [ty, -tx], R));
     }
     const med = (v) => v.filter(isFinite).sort((x, y) => x - y)[Math.floor(v.filter(isFinite).length / 2)];
-    const w = Math.max(med(ws[0]) || 0, med(ws[1]) || 0);
-    if (!(w > 0.8)) return;
+    // halv takbredde: korteste side, så en sidefløy ikke gjør hovedtaket for bredt
+    const w = Math.min(med(ws[0]) || 1 / 0, med(ws[1]) || 1 / 0);
+    if (!(w > 0.8 && w < 12)) return;
     // høyder fra laserdata langs mønet og ved takfoten
     const zr = [], ze = [];
     for (let s2 = 0.3; s2 < L2 - 0.3; s2 += 0.4) {
@@ -1395,9 +1396,10 @@ function H_fkbRoof(R, zG, zM) {
     r.pitch == r.pitch || (r.pitch = pDef);
     r.tp = Math.tan((r.pitch * Math.PI) / 180);
     r.est = !(r.Zr == r.Zr);
-    r.est && (r.Zr = zBase + eDef + r.tp * r.w);
+    // takfoten minst like høy som vanlig takfot (laserdata kan være fra et eldre, lavere hus)
+    r.Zr = r.est ? zBase + eDef + r.tp * r.w : Math.max(r.Zr, zBase + eDef + r.tp * r.w);
   });
-  const zFloor = zBase + eDef - 0.4;
+  const zFloor = zBase + eDef;
   const z = (x, y) => {
     let m = zFloor;
     for (const r of RG) {
