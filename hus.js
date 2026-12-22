@@ -1337,7 +1337,7 @@ function H_ray(p, d, R) {
   return best;
 }
 // takflater ut fra mønelinjene i kommunekartet. zM: målt overflate (laserdata) der den finnes
-function H_fkbRoof(R, zG, zM) {
+function H_fkbRoof(R, zG, zM, opt = {}) {
   const F = D._fkbL;
   if (!F || !F.segs.length) return null;
   const near = (p) => H_pipR(p, R) || H_edgeDist(p, R) < 0.8,
@@ -1360,7 +1360,7 @@ function H_fkbRoof(R, zG, zM) {
     // ende mot en vegg er gavl (taket slutter der), ellers valm. Et tydelig sprang ned i laserdata
     // rett utenfor enden betyr også gavl mot en lavere del av huset
     const drop = (p, sx, sy) => {
-      if (!zM) return !1;
+      if (!zM || opt.leftLaser === !1) return !1;
       const zi = zM(p[0] - sx * 0.4, p[1] - sy * 0.4), zo = zM(p[0] + sx * 1.2, p[1] + sy * 1.2);
       return zi == zi && zo == zo && zi - zo > 1;
     };
@@ -1434,7 +1434,8 @@ function H_fkbRoof(R, zG, zM) {
       d <= r.w + 0.6 && (m = Math.max(m, r.Zr - r.tp * d));
     }
     if (m > -1 / 0) return m;
-    if (zM) {
+    // laserdata som er eldre enn huset brukes ikke for delene uten møne
+    if (zM && opt.leftLaser !== !1) {
       const v = zM(x, y);
       if (v == v && v - zG(x, y) > 1.2) return v;
     }
@@ -1505,7 +1506,7 @@ bldMesh = function (b, zG, zS) {
           fill && (zHR = fill.zS2);
           // kommunekartet har mønelinjene: bruk dem når laserdataene mangler deler av huset, eller når de passer godt
           try {
-            const fk = H_fkbRoof(H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), zG, zRaw), sh = fill ? fill.share : 0;
+            const sh = fill ? fill.share : 0, fk = H_fkbRoof(H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), zG, zRaw, { leftLaser: sh <= 0.05 });
             fk && (sh > 0.05 || !fk.measured || (fk.mae != null && fk.mae < 0.3)) ? ((zHR = fk.z), (kart = fk)) : fk && fk.mae != null && (kartAlt = fk);
           } catch (e) {
             console.warn("Kommunekart-tak feilet", e);
