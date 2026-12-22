@@ -543,7 +543,12 @@ function H_dataRoof0(ring, zG, zS) {
   // ---- takflatene som rene polygoner: ruter → polygon → rette kanter → klipp mot omrisset
   let PL = null;
   try {
-    PL = H_polyRoof(R2, lab, cov, nx, ny, x0, y0, r, ring, pzR);
+    PL = H_arrRoof(R2, lab, use, cov, nx, ny, x0, y0, r, ring, pzR);
+  } catch (e) {
+    console.warn("linjetak", e);
+  }
+  try {
+    PL = PL || H_polyRoof(R2, lab, cov, nx, ny, x0, y0, r, ring, pzR);
   } catch (e) {
     console.warn("polygontak", e);
   }
@@ -640,6 +645,117 @@ function H_dataRoof0(ring, zG, zS) {
   return { V, tris, steps, roofZ, mae: n ? e / n : 9, flatShare: tot ? flatA / tot : 0, levels, pitch, nFlater: R2.length, zTop: Math.max(...V.map((v) => v[2])) };
 }
 
+
+// ---------- takflater som i 3D BAG / roofer: linjer der flatene møtes deler omrisset ----------
+// Mønelinjer og kilrenner er skjæringslinjen mellom to plan (eksakt), sprang er en rett linje tilpasset grensen.
+// Omrisset deles av alle linjene, og hver bit får flaten flest laserpunkter i biten tilhører. Like naboer slås sammen.
+function H_arrRoof(R2, lab, use, cov, nx, ny, x0, y0, r, ring, pzR) {
+  const cx = (i) => x0 + (i + 0.5) * r, cy = (j) => y0 + (j + 0.5) * r;
+  const big = R2.map((g, i) => ({ g, i, A: g.cells.length * r * r })).filter((x) => x.A >= 4);
+  if (big.length < 2) return null;
+  // naboer: grenseruter per par
+  const pairs = {};
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, g = lab[k];
+      if (g < 0 || !use[k]) continue;
+      [[1, 0], [0, 1]].forEach(([di, dj]) => {
+        const ii = i + di, jj = j + dj;
+        if (ii >= nx || jj >= ny) return;
+        const kk = jj * nx + ii, h = lab[kk];
+        if (h < 0 || h === g || !use[kk]) return;
+        const key = g < h ? g + "_" + h : h + "_" + g;
+        (pairs[key] = pairs[key] || []).push([(cx(i) + cx(ii)) / 2, (cy(j) + cy(jj)) / 2]);
+      });
+    }
+  const lines = [];
+  const coef = (g) => [g.pl.a, g.pl.b, g.pl.mz - g.pl.a * g.pl.mx - g.pl.b * g.pl.my];
+  Object.entries(pairs).forEach(([key, pts]) => {
+    if (pts.length < 6) return;
+    const [g, h] = key.split("_").map(Number), G1 = R2[g], G2 = R2[h];
+    if (!G1.cells.length || !G2.cells.length) return;
+    const dz = pts.reduce((s2, p) => s2 + Math.abs(pzR(G1, p[0], p[1]) - pzR(G2, p[0], p[1])), 0) / pts.length;
+    const [a1, b1, c1] = coef(G1), [a2, b2, c2] = coef(G2), da = a1 - a2, db = b1 - b2;
+    if (dz < 0.35 && Math.hypot(da, db) > 0.08) {
+      // skjæringslinje: da*x + db*y + (c1-c2) = 0
+      const n = Math.hypot(da, db);
+      lines.push({ n: [da / n, db / n], d: -(c1 - c2) / n, w: pts.length, kind: "mone" });
+    } else {
+      // sprang: rett linje gjennom grensepunktene, rettet inn etter husets akser (rutenettet er alt rotert)
+      const mx = pts.reduce((s2, p) => s2 + p[0], 0) / pts.length, my = pts.reduce((s2, p) => s2 + p[1], 0) / pts.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      pts.forEach((p) => ((sxx += (p[0] - mx) ** 2), (syy += (p[1] - my) ** 2), (sxy += (p[0] - mx) * (p[1] - my))));
+      let ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      const deg = ((ang * 180) / Math.PI + 180) % 90;
+      deg < 15 ? (ang = Math.round(ang / (Math.PI / 2)) * (Math.PI / 2)) : deg > 75 && (ang = Math.round(ang / (Math.PI / 2)) * (Math.PI / 2));
+      const n = [-Math.sin(ang), Math.cos(ang)];
+      lines.push({ n, d: n[0] * mx + n[1] * my, w: pts.length, kind: "sprang" });
+    }
+  });
+  if (!lines.length) return null;
+  lines.sort((a, b) => b.w - a.w);
+  // del omrisset med linjene
+  const T = (pts) => turf.polygon([[...pts, pts[0]]]);
+  let faces = [T(ring)];
+  const BIG = 2000;
+  lines.slice(0, 24).forEach((L2) => {
+    const t = [-L2.n[1], L2.n[0]], p0 = [L2.n[0] * L2.d, L2.n[1] * L2.d];
+    const half = (sg) => T([
+      [p0[0] - t[0] * BIG, p0[1] - t[1] * BIG],
+      [p0[0] + t[0] * BIG, p0[1] + t[1] * BIG],
+      [p0[0] + t[0] * BIG + sg * L2.n[0] * BIG, p0[1] + t[1] * BIG + sg * L2.n[1] * BIG],
+      [p0[0] - t[0] * BIG + sg * L2.n[0] * BIG, p0[1] - t[1] * BIG + sg * L2.n[1] * BIG],
+    ]);
+    const H1 = half(1), H2 = half(-1), nf = [];
+    faces.forEach((f) => {
+      const ds = P2like(f).flatMap((poly) => poly[0]).map((p) => p[0] * L2.n[0] + p[1] * L2.n[1] - L2.d);
+      if (Math.min(...ds) > -0.05 || Math.max(...ds) < 0.05) return void nf.push(f);
+      [H1, H2].forEach((H) => {
+        const q = safe(() => turf.intersect(f, H));
+        q && P2like(q).forEach((poly) => polyA(turf.polygon(poly)) > 0.05 && nf.push(turf.polygon(poly)));
+      });
+    });
+    faces = nf.length > 400 ? faces : nf;
+  });
+  // hver bit får flaten med flest laserruter i biten
+  const FL = faces.map((f) => {
+    const bb = turf.bbox(f), cnt = {};
+    let n = 0;
+    for (let j = Math.max(0, Math.floor((bb[1] - y0) / r)); j <= Math.min(ny - 1, Math.ceil((bb[3] - y0) / r)); j++)
+      for (let i = Math.max(0, Math.floor((bb[0] - x0) / r)); i <= Math.min(nx - 1, Math.ceil((bb[2] - x0) / r)); i++) {
+        const k = j * nx + i;
+        if (lab[k] < 0 || !cov[k]) continue;
+        if (!safe(() => turf.booleanPointInPolygon([cx(i), cy(j)], f))) continue;
+        cnt[lab[k]] = (cnt[lab[k]] || 0) + (use[k] ? 1 : 0.3);
+        n++;
+      }
+    let best = -1, bc = 0;
+    Object.entries(cnt).forEach(([g, c]) => c > bc && ((bc = c), (best = +g)));
+    if (best < 0) {
+      const c = safe(() => turf.pointOnFeature(f).geometry.coordinates);
+      if (c) {
+        const i = Math.max(0, Math.min(nx - 1, Math.floor((c[0] - x0) / r))), j = Math.max(0, Math.min(ny - 1, Math.floor((c[1] - y0) / r)));
+        best = lab[j * nx + i];
+      }
+    }
+    return { f, gi: best >= 0 ? best : big[0].i };
+  });
+  // slå sammen biter med samme flate
+  const byG = {};
+  FL.forEach((x) => (byG[x.gi] = byG[x.gi] || []).push(x.f));
+  const pieces = [], used = [];
+  Object.entries(byG).forEach(([gi, fs]) => {
+    let u = fs[0];
+    for (let k = 1; k < fs.length; k++) u = safe(() => turf.union(u, fs[k])) || u;
+    pieces.push({ gi: +gi, g: R2[+gi], f: u });
+    used.push(R2[+gi]);
+  });
+  const ringA = Math.abs(H_area(ring));
+  if (Math.abs(pieces.reduce((s2, p) => s2 + polyA(p.f), 0) - ringA) > 0.1 * ringA) return null;
+  const out = H_piecesOut(pieces, R2, pzR, used, r);
+  out.nLines = lines.length;
+  return out;
+}
 function H_polyRoof(R2, lab, cov, nx, ny, x0, y0, r, ring, pzR) {
   const T = (pts) => turf.polygon([[...pts, pts[0]]]);
   const ringP = T(ring), ringA = Math.abs(H_area(ring));
@@ -702,7 +818,10 @@ function H_polyRoof(R2, lab, cov, nx, ny, x0, y0, r, ring, pzR) {
   rest && polyA(rest) > 0.5 && (pieces.push({ gi: base.gi, g: base.g, f: rest }), used.push(base.g));
   if (!pieces.length) return null;
   if (Math.abs(pieces.reduce((s2, p) => s2 + polyA(p.f), 0) - ringA) > 0.15 * ringA) return null;
-  // trekanter og høyder
+  return H_piecesOut(pieces, R2, pzR, used, r);
+}
+// trekanter, høyder og taksprang for ferdige takstykker
+function H_piecesOut(pieces, R2, pzR, used, r) {
   const V = [], tris = [], steps = [];
   const zc = (gi, x, y) => pzR(R2[gi], x, y);
   pieces.forEach((pc) => {
@@ -799,7 +918,7 @@ function H_mesh(b, zG, zS, hDef) {
   } catch (e) {
     console.warn(e);
   }
-  const useData = !!DR && (!MR || DR.mae + 0.1 < MR.mae || (MR.mae > 0.3 && DR.mae < MR.mae));
+  const useData = !!DR && (!MR || DR.mae + 0.04 < MR.mae || (MR.mae > 0.25 && DR.mae < MR.mae));
   if (!MR && !DR) return null;
   const C = useData ? DR : MR,
     roofTris = C.tris,
