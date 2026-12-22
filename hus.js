@@ -1228,10 +1228,10 @@ function H_fillMissing(b, G, zS, zG) {
 const FKB_LINES = "https://wms.geonorge.no/skwms1/wms.fkb";
 async function H_fkbPrep() {
   if (!D || !D.F || !D.F.bygg) return null;
-  if (D._fkb !== undefined) return D._fkb;
+  if (D._fkbL !== undefined) return D._fkbL;
   const own = D.F.bygg.filter(H_own);
   if (!own.length) return null;
-  D._fkb = null;
+  D._fkbL = null;
   const P = own.flatMap((b) => P2(b.g).flat(2)),
     pad = 6,
     x0 = Math.floor(Math.min(...P.map((p) => p[0])) - pad),
@@ -1261,11 +1261,11 @@ async function H_fkbPrep() {
         if (r < 35) dark++;
         else if (r <= 140 && Math.abs(r - d[k + 1]) < 12 && Math.abs(r - d[k + 2]) < 12) grey.push([x0 + (i + 0.5) * res, y1 - (j + 0.5) * res]);
       }
-    D._fkb = { segs: H_fkbSegs(grey, res), dark, res, n: grey.length };
+    D._fkbL = { segs: H_fkbSegs(grey, res), dark, res, n: grey.length };
   } catch (e) {
     console.warn("Kommunekartet (FKB) svarte ikke", e);
   }
-  return D._fkb;
+  return D._fkbL;
 }
 // rette linjestykker i de grå pikslene (RANSAC, fast frø så resultatet blir likt hver gang)
 function H_fkbSegs(P, res) {
@@ -1338,7 +1338,7 @@ function H_ray(p, d, R) {
 }
 // takflater ut fra mønelinjene i kommunekartet. zM: målt overflate (laserdata) der den finnes
 function H_fkbRoof(R, zG, zM) {
-  const F = D._fkb;
+  const F = D._fkbL;
   if (!F || !F.segs.length) return null;
   const near = (p) => H_pipR(p, R) || H_edgeDist(p, R) < 0.8,
     ax = rfAxis(R),
@@ -1430,7 +1430,7 @@ bldMesh = function (b, zG, zS) {
       } catch (e) {
         console.warn(e);
       }
-    } else if (D._fkb) {
+    } else if (D._fkbL) {
       // uten laserdata: takform fra kommunekartet, høyder anslått
       try {
         const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), fk = H_fkbRoof(ringR, zG, null), me = fk && H_mesh(b, zG, fk.z, 6);
@@ -1805,7 +1805,7 @@ function H_renderFacts() {
 }
 // beregn husene (uten 3D) så tallene kan vises i panelet med en gang
 function H_compute() {
-  if (!D._hr && !Object.keys(H_set().ovr || {}).length && !(D._fkb && D._fkb.segs.length)) return;
+  if (!D._hr && !Object.keys(H_set().ovr || {}).length && !(D._fkbL && D._fkbL.segs.length)) return;
   const d = 0, zG = (x, y) => zAt(x, y);
   D.F.bygg.filter(H_own).forEach((b) => {
     if (b._hus && !b._hus.stub) return;
