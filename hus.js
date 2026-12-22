@@ -1218,6 +1218,24 @@ function H_fillMissing(b, G, zS, zG) {
 // ---------- kobling mot app.js: alle bygg på tomta går via det detaljerte huset ----------
 const H_orig = { bldMesh, add3DBuildings, paneize, bsakHTML };
 bldMesh = function (b, zG, zS) {
+  // egne mål virker også uten de detaljerte laserdataene (f.eks. når høydedata.no er nede)
+  if (H_own(b) && !D._hr) {
+    const ovr0 = (H_set().ovr || {})[H_bkey(b)];
+    if (ovr0 && ovr0.form && "auto" !== ovr0.form) {
+      try {
+        const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), me = H_mesh(b, zG, H_synthZ(ringR, zG, ovr0), 6);
+        if (me) {
+          me.hus.metode = "egne";
+          me.hus.ovr = ovr0;
+          me.hus.key = H_bkey(b);
+          b._hus = me.hus;
+          return me;
+        }
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+  }
   if (H_own(b) && D._hr) {
     try {
       const G = D._hr, R = P2(b.g)[0][0],
@@ -1470,14 +1488,18 @@ function H_tb3D() {
 
 // ---------- panel: fakta om huset og innstillinger for 3D ----------
 function H_factsHTML() {
-  const own = (D.F.bygg || []).filter((b) => H_own(b) && b._hus);
+  let own = (D.F.bygg || []).filter((b) => H_own(b) && b._hus);
+  if (!own.length && D._hr === null) {
+    // laserdata mangler: vis byggene likevel, så egne mål kan legges inn
+    own = (D.F.bygg || []).filter(H_own).map((b) => ((b._hus = b._hus || { type: "laserdata ikke tilgjengelig", metode: "ingen", avvik: 0, pitch: [], eave: 0, ridge: 0, key: H_bkey(b), stub: !0 }), b));
+  }
   if (!own.length) return D._hr === null ? "" : `<p class="msub" id="husFacts">Henter laserdata i 0,25 m for huset …</p>`;
   const S = H_set();
   const rows = own
     .sort((a, b) => b.area - a.area)
     .map((b) => {
       const h = b._hus;
-      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset og flyfotoet.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.stub ? "Høydedata.no svarte ikke, så huset vises enkelt. Legg inn mål under «Juster tak», eller last siden på nytt senere" : h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}${h.stub ? "" : `. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng`}${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset og flyfotoet.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
     })
     .join("");
   return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
@@ -1557,10 +1579,11 @@ function H_renderFacts() {
 }
 // beregn husene (uten 3D) så tallene kan vises i panelet med en gang
 function H_compute() {
-  if (!D._hr) return;
+  if (!D._hr && !Object.keys(H_set().ovr || {}).length) return;
   const d = 0, zG = (x, y) => zAt(x, y);
   D.F.bygg.filter(H_own).forEach((b) => {
-    if (b._hus) return;
+    if (b._hus && !b._hus.stub) return;
+    b._hus && b._hus.stub && delete b._hus;
     try {
       bldMesh(b, zG, D.Tdom ? (x, y) => zAt(x, y, D.Tdom) + d : null);
     } catch (e) {}
