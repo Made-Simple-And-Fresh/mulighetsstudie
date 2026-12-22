@@ -1216,7 +1216,8 @@ function H_fillMissing(b, G, zS, zG) {
     const t = synth(x, y);
     return t == null ? z : t;
   };
-  return { zS2, missA: nMiss * r * r, share: nMiss / nIn, parts: parts.length };
+  const pitchDeg = Math.max(18, Math.min(45, (Math.atan(Math.max(0.3, ridgeRel - eaveRel) / 2.5) * 180) / Math.PI));
+  return { zS2, missA: nMiss * r * r, share: nMiss / nIn, parts: parts.length, eaveRel, ridgeRel, pitchDeg };
 }
 
 // ---------- kobling mot app.js: alle bygg på tomta går via det detaljerte huset ----------
@@ -1264,10 +1265,17 @@ bldMesh = function (b, zG, zS) {
             fill = H_fillMissing(b, G, zHR, zG);
           } catch (e) {}
           fill && (zHR = fill.zS2);
+          // stor del mangler i laserdataene: hele huset som rent saltak, møneretning fra flyfotoet,
+          // takfot og takvinkel fra delen laserdataene dekker
+          if (fill && fill.share > 0.15) {
+            const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), fa = H_fotoAxis(ringR);
+            zHR = H_synthZ(ringR, zG, { form: fa && "v" === fa.along ? "tvers" : "saltak", pitch: Math.round(fill.pitchDeg), eave: +fill.eaveRel.toFixed(1) });
+            fill.whole = fa ? "flyfoto" : "lengste side";
+          }
         }
         const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
         if (me) {
-          fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share));
+          fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share), fill.whole && ((me.hus.metode = "anslatt"), (me.hus.retning = fill.whole)));
           ovr && ovr.form && "auto" !== ovr.form && ((me.hus.metode = "egne"), (me.hus.ovr = ovr), (me.hus.nyere = 0), (me.hus.type = H_FORMS[ovr.form].toLowerCase()));
           me.hus.key = H_bkey(b);
           b._hus = me.hus;
@@ -1504,7 +1512,7 @@ function H_factsHTML() {
     .sort((a, b) => b.area - a.area)
     .map((b) => {
       const h = b._hus;
-      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.stub ? "Høydedata.no svarte ikke, så huset vises enkelt. Legg inn mål under «Juster tak», eller last siden på nytt senere" : h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}${h.stub ? "" : `. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng`}${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset og flyfotoet.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.stub ? "Høydedata.no svarte ikke, så huset vises enkelt. Legg inn mål under «Juster tak», eller last siden på nytt senere" : h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "anslatt" ? `Laserdataene er eldre enn deler av huset, så taket er anslått: møneretning fra ${h.retning === "flyfoto" ? "flyfotoet" : "husets lengste side"}, takfot og takvinkel fra den delen laserdataene dekker. Bruk «Juster tak» med mål fra tegningene for et sikkert resultat` : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}${h.stub ? "" : `. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng`}${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere && h.metode !== "anslatt" ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset og flyfotoet.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
     })
     .join("");
   return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
@@ -1628,7 +1636,13 @@ function H_pane(tries = 0) {
   H_wireFacts();
   if (D._hr === undefined) {
     H_load().then(async (G) => {
-      if (!G) return H_renderFacts();
+      if (!G) {
+        // høydedata.no svarer av og til sent: prøv igjen to ganger
+        const d0 = D;
+        D._hrTry = (D._hrTry || 0) + 1;
+        D._hrTry <= 2 && D._hr === null && setTimeout(() => D === d0 && ((D._hr = undefined), H_pane()), 6000 * D._hrTry);
+        return H_renderFacts();
+      }
       try {
         await H_fotoPrep();
       } catch (e) {}
