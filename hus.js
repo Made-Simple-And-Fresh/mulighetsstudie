@@ -356,14 +356,25 @@ function H_dataRoof(ring, zG, zS) {
   const th = rfAxis(ring), c = Math.cos(th), s = Math.sin(th),
     rot = (p) => [p[0] * c + p[1] * s, -p[0] * s + p[1] * c],
     inv = (q) => [q[0] * c - q[1] * s, q[0] * s + q[1] * c];
-  const res = H_dataRoof0(ring.map(rot), (u, v) => zG(...inv([u, v])), (u, v) => zS(...inv([u, v])));
+  // først strenge krav (tette laserdata i by), så løsere (glisne data på landet, smale fløyer)
+  const sets = [
+    { seed: 0.12, dz: 0.18, dn: 0.18, minCover: 0.55 },
+    { seed: 0.22, dz: 0.28, dn: 0.3, minCover: 0.45 },
+    { seed: 0.35, dz: 0.4, dn: 0.45, minCover: 0 },
+  ];
+  let res = null;
+  for (const P of sets) {
+    res = H_dataRoof0(ring.map(rot), (u, v) => zG(...inv([u, v])), (u, v) => zS(...inv([u, v])), P);
+    if (res && !res.lowCover) break;
+    res = null;
+  }
   if (!res) return null;
   res.V = res.V.map((p) => [...inv(p), p[2]]);
   const rz = res.roofZ;
   res.roofZ = (x, y) => rz(...rot([x, y]));
   return res;
 }
-function H_dataRoof0(ring, zG, zS) {
+function H_dataRoof0(ring, zG, zS, P = { seed: 0.12, dz: 0.18, dn: 0.18 }) {
   const r = 0.5, xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]),
     x0 = Math.min(...xs) - r, y0 = Math.min(...ys) - r,
     nx = Math.ceil((Math.max(...xs) + r - x0) / r), ny = Math.ceil((Math.max(...ys) + r - y0) / r);
@@ -412,7 +423,7 @@ function H_dataRoof0(ring, zG, zS) {
     }
   // regionvekst
   const lab = new Int32Array(N).fill(-1), regs = [];
-  const order = [...Array(N).keys()].filter((k) => use[k] && Rs[k] < 0.12).sort((p, q) => Rs[p] - Rs[q]);
+  const order = [...Array(N).keys()].filter((k) => use[k] && Rs[k] < P.seed).sort((p, q) => Rs[p] - Rs[q]);
   for (const sd of order) {
     if (lab[sd] >= 0) continue;
     const id = regs.length, cells = [sd], st = [sd];
@@ -425,8 +436,8 @@ function H_dataRoof0(ring, zG, zS) {
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const ii = i + di, jj = j + dj, kk = jj * nx + ii;
         if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || !use[kk] || lab[kk] >= 0) continue;
-        if (Math.abs(Z[kk] - pz(cx(ii), cy(jj))) > 0.18) continue;
-        if (Rs[kk] < 0.3 && Math.hypot(A[kk] - pl.a, B[kk] - pl.b) > 0.18) continue;
+        if (Math.abs(Z[kk] - pz(cx(ii), cy(jj))) > P.dz) continue;
+        if (Rs[kk] < 0.3 && Math.hypot(A[kk] - pl.a, B[kk] - pl.b) > P.dn) continue;
         lab[kk] = id;
         cells.push(kk);
         st.push(kk);
@@ -445,6 +456,9 @@ function H_dataRoof0(ring, zG, zS) {
     regs.push({ id, cells, pl: f });
   }
   if (!regs.length) return null;
+  // dekning: hvor mye av taket som fant en flate (lav dekning = for strenge krav for disse laserdataene)
+  const cover = regs.reduce((s2, g) => s2 + g.cells.length, 0) / nUse;
+  if (cover < P.minCover) return { lowCover: cover };
   const pzR = (g, x, y) => g.pl.mz + g.pl.a * (x - g.pl.mx) + g.pl.b * (y - g.pl.my);
   // slå sammen nabo-flater med samme plan (flate tak blir ofte delt)
   const par = regs.map((g, i) => i), fnd = (i) => (par[i] === i ? i : (par[i] = fnd(par[i])));
@@ -1180,22 +1194,29 @@ add3DBuildings = function (s, m) {
       me = null;
     }
     if (!me) return;
-    const add = (F, mat, mode, edges) => {
+    const add = (F, mat, mode, edges, kind) => {
       if (!F.length) return;
       const g = H_geom(me.V, F, mode, toPos, S),
         o = new THREE.Mesh(g, mat);
       o.castShadow = o.receiveShadow = !0;
+      o.userData.bld = kind || ("roof" === mode ? "roof" : "wall");
+      o.userData.own = !0;
       s.add(o);
       edges && s.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 28), edgeM));
     };
     if (me.grp) {
       const G = me.grp, sl = (r) => me.F.slice(r[0], r[1]);
-      add(sl(G.mur), murM, "wall", !0);
-      add(sl(G.wall), wallM, "wall", !0);
-      add(sl(G.det), detM, "wall", !0);
-      add(sl(G.roof), roofM, "roof", !0);
-      add(sl(G.under), undM, "wall", !1);
-      "foto" === S.roof && H_roofColor(b).then((c) => c && (roofM.color.copy(c), (roofM.needsUpdate = !0)));
+      add(sl(G.mur), murM, "wall", !0, "mur");
+      add(sl(G.wall), wallM, "wall", !0, "wall");
+      add(sl(G.det), detM, "wall", !0, "det");
+      add(sl(G.roof), roofM, "roof", !0, "roof");
+      add(sl(G.under), undM, "wall", !1, "under");
+      "foto" === S.roof &&
+        H_roofColor(b).then((c) => {
+          if (!c) return;
+          roofM.userData.c0 = c.getHex();
+          typeof ST_isMaq === "function" && ST_isMaq() ? 0 : (roofM.color.copy(c), (roofM.needsUpdate = !0));
+        });
     } else {
       add(me.F.slice(0, me.wallF), wallM, "wall", !0);
       add(me.F.slice(me.wallF, me.roofEnd), roofM, "roof", !0);
