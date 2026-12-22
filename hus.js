@@ -1047,6 +1047,81 @@ function H_mesh(b, zG, zS, hDef) {
   };
 }
 
+
+// ---------- deler av huset som er nyere enn laserdataene ----------
+// Kartomrisset (FKB) oppdateres oftere enn laserskanningen. Der omrisset har bygg, men laserdataene bare viser bakke,
+// lager vi høyder for et saltak med samme takfot og takvinkel som resten av huset, langs delens lengste retning.
+function H_fillMissing(b, G, zS, zG) {
+  const R = H_ccw(P2(b.g)[0][0].slice(0, -1)), RR = R.concat([R[0]]), r = 0.5,
+    xs = R.map((p) => p[0]), ys = R.map((p) => p[1]),
+    x0 = Math.min(...xs), y0 = Math.min(...ys), nx = Math.ceil((Math.max(...xs) - x0) / r), ny = Math.ceil((Math.max(...ys) - y0) / r);
+  if (nx * ny > 60000) return null;
+  const miss = new Uint8Array(nx * ny), hs = [];
+  let nIn = 0, nMiss = 0;
+  for (let j = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++) {
+      const x = x0 + (i + 0.5) * r, y = y0 + (j + 0.5) * r;
+      if (!pip([x, y], RR) || H_edgeDist([x, y], R) < 0.5) continue;
+      nIn++;
+      const h = zS(x, y) - zG(x, y);
+      if (!(h == h)) continue;
+      h < 1.2 ? ((miss[j * nx + i] = 1), nMiss++) : hs.push(h);
+    }
+  if (!nIn || nMiss < 0.12 * nIn || nMiss * r * r < 6 || hs.length < 8) return null;
+  hs.sort((a, b2) => a - b2);
+  const eaveRel = Math.max(2.3, hs[Math.floor(0.12 * (hs.length - 1))]), ridgeRel = hs[Math.floor(0.97 * (hs.length - 1))];
+  // manglende ruter → stykker (rader slås sammen) → rette kanter
+  let acc = null;
+  for (let j = 0; j < ny; j++) {
+    let i = 0;
+    while (i < nx) {
+      if (!miss[j * nx + i]) { i++; continue; }
+      let e = i;
+      while (e + 1 < nx && miss[j * nx + e + 1]) e++;
+      const rc = turf.polygon([[[x0 + i * r, y0 + j * r], [x0 + (e + 1) * r, y0 + j * r], [x0 + (e + 1) * r, y0 + (j + 1) * r], [x0 + i * r, y0 + (j + 1) * r], [x0 + i * r, y0 + j * r]]]);
+      acc = acc ? safe(() => turf.union(acc, rc)) || acc : rc;
+      i = e + 1;
+    }
+  }
+  if (!acc) return null;
+  const ringP = turf.polygon([RR]);
+  const parts = [];
+  P2like(acc).forEach((poly) => {
+    // utvid litt mot omrisset (kantrutene ble hoppet over), klipp mot omrisset
+    const reg = H_regular(poly[0].slice(0, -1), 0.6, 0.35, 20);
+    const f = turf.polygon([[...reg, reg[0]]]);
+    const A = polyA(f);
+    if (A < 4) return;
+    // hovedretning og bredde
+    const pts = reg, th = rfAxis(pts), c = Math.cos(th), s2 = Math.sin(th);
+    const us = pts.map((p) => p[0] * c + p[1] * s2), vs = pts.map((p) => -p[0] * s2 + p[1] * c);
+    let u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs);
+    // mønet går langs den lengste siden
+    const along = u1 - u0 >= v1 - v0;
+    parts.push({ f, A, c, s: s2, u0, u1, v0, v1, along, bb: turf.bbox(f) });
+  });
+  if (!parts.length) return null;
+  const roofPitch = Math.max(0.35, Math.min(0.9, (ridgeRel - eaveRel) / 2.5));
+  const synth = (x, y) => {
+    for (const p of parts) {
+      if (x < p.bb[0] - 0.6 || x > p.bb[2] + 0.6 || y < p.bb[1] - 0.6 || y > p.bb[3] + 0.6) continue;
+      const u = x * p.c + y * p.s, v = -x * p.s + y * p.c;
+      const half = p.along ? (p.v1 - p.v0) / 2 : (p.u1 - p.u0) / 2, mid = p.along ? (p.v0 + p.v1) / 2 : (p.u0 + p.u1) / 2, q = p.along ? v : u;
+      const rise = Math.min(roofPitch * half, Math.max(0.6, ridgeRel - eaveRel));
+      const d = Math.max(0, half - Math.abs(q - mid));
+      return zG(x, y) + eaveRel + (half > 0 ? (rise * d) / half : 0);
+    }
+    return null;
+  };
+  const zS2 = (x, y) => {
+    const z = zS(x, y);
+    if (z == z && z - zG(x, y) >= 1.2) return z;
+    const t = synth(x, y);
+    return t == null ? z : t;
+  };
+  return { zS2, missA: nMiss * r * r, share: nMiss / nIn, parts: parts.length };
+}
+
 // ---------- kobling mot app.js: alle bygg på tomta går via det detaljerte huset ----------
 const H_orig = { bldMesh, add3DBuildings, paneize, bsakHTML };
 bldMesh = function (b, zG, zS) {
@@ -1057,12 +1132,19 @@ bldMesh = function (b, zG, zS) {
         gHR = H_at(G, cx, cy, G.z),
         off = zG(cx, cy) - gHR;
       if (off == off) {
-        const zHR = (x, y) => {
+        let zHR = (x, y) => {
           const v = H_at(G, x, y, G.s);
           return v == v ? v + off : zS ? zS(x, y) : NaN;
         };
+        // deler som er bygget etter laserskanningen
+        let fill = null;
+        try {
+          fill = H_fillMissing(b, G, zHR, zG);
+        } catch (e) {}
+        fill && (zHR = fill.zS2);
         const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
         if (me) {
+          fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share));
           b._hus = me.hus;
           return me;
         }
@@ -1293,7 +1375,7 @@ function H_factsHTML() {
     .sort((a, b) => b.area - a.area)
     .map((b) => {
       const h = b._hus;
-      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<br><span>${h.metode === "data" ? "Takflatene er målt direkte i laserdata" : "Takform tilpasset laserdata"}, avvik ca. ${fmt(100 * h.avvik)} cm. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}</span></div>`;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<br><span>${h.metode === "data" ? "Takflatene er målt direkte i laserdata" : "Takform tilpasset laserdata"}, avvik ca. ${fmt(100 * h.avvik)} cm. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset.` : ""}</span></div>`;
     })
     .join("");
   return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
