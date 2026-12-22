@@ -1048,6 +1048,97 @@ function H_mesh(b, zG, zS, hDef) {
 }
 
 
+
+// ---------- flyfoto: hvilken vei går mønet? ----------
+// På et saltak er den ene takflaten i sol og den andre i skygge. Langs riktig retning finnes et tydelig sprang i lysstyrke.
+async function H_fotoPrep() {
+  if (D._fotoImg !== undefined) return D._fotoImg;
+  D._fotoImg = null;
+  try {
+    const c = await getTex("foto"), x = c.getContext("2d");
+    D._fotoImg = { d: x.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height, e: texExt() };
+  } catch (e) {}
+  return D._fotoImg;
+}
+function H_fotoAxis(R) {
+  const I = D._fotoImg;
+  if (!I || R.length < 3) return null;
+  const th = rfAxis(R), c = Math.cos(th), s = Math.sin(th), RR = R.concat([R[0]]),
+    xs = R.map((p) => p[0]), ys = R.map((p) => p[1]), P = [];
+  for (let x = Math.min(...xs); x < Math.max(...xs); x += 0.3)
+    for (let y = Math.min(...ys); y < Math.max(...ys); y += 0.3) {
+      if (!pip([x, y], RR) || H_edgeDist([x, y], R) < 0.6) continue;
+      const px = Math.floor(((x - I.e.x0) / I.e.w) * I.w), py = Math.floor(((I.e.y1 - y) / I.e.h) * I.h);
+      if (px < 0 || py < 0 || px >= I.w || py >= I.h) continue;
+      const k = 4 * (py * I.w + px);
+      P.push([x * c + y * s, -x * s + y * c, 0.3 * I.d[k] + 0.59 * I.d[k + 1] + 0.11 * I.d[k + 2]]);
+    }
+  if (P.length < 30) return null;
+  const score = (ix) => {
+    // sorter etter koordinaten på tvers av en mulig møneretning og finn det beste delepunktet
+    const Q = P.map((p) => [p[ix], p[2]]).sort((a, b) => a[0] - b[0]), n = Q.length;
+    let tot = 0;
+    Q.forEach((q) => (tot += q[1]));
+    let best = 0, acc = 0;
+    for (let i = Math.floor(0.25 * n); i < Math.floor(0.75 * n); i++) {
+      acc = Q.slice(0, i).reduce((s2, q) => s2 + q[1], 0);
+      const m1 = acc / i, m2 = (tot - acc) / (n - i);
+      best = Math.max(best, Math.abs(m1 - m2));
+      i += Math.max(1, Math.floor(n / 60)) - 1;
+    }
+    return best;
+  };
+  const su = score(1), sv = score(0); // su: mønet langs u (sprang på tvers, i v)
+  const hi = Math.max(su, sv), lo = Math.min(su, sv);
+  if (hi < 10 || hi < 1.35 * lo) return null;
+  return { along: su > sv ? "u" : "v", th, score: hi };
+}
+
+// ---------- tak ut fra egne mål (eller anslått) ----------
+// Valmtak: høyden øker med avstanden til nærmeste vegg. Saltak: som valm, men endeveggene (korte gavler) teller ikke.
+function H_synthZ(R, zG, o) {
+  const n = R.length, E = [];
+  for (let i = 0; i < n; i++) {
+    const a = R[i], b = R[(i + 1) % n], L2 = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    E.push({ a, b, L: L2 });
+  }
+  const conv = (i) => {
+    const p = R[(i - 1 + n) % n], q = R[i], r = R[(i + 1) % n];
+    return (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0]) > 0;
+  };
+  const end = E.map((e, i) => conv(i) && conv((i + 1) % n));
+  const form = o.form || "saltak";
+  const inc = E.map((e, i) => {
+    if ("valm" === form) return !0;
+    const L0 = E[(i - 1 + n) % n].L, L1 = E[(i + 1) % n].L;
+    if ("saltak" === form) return !(end[i] && e.L < L0 && e.L < L1);
+    if ("tvers" === form) return !(end[i] && e.L > L0 && e.L > L1);
+    return !0;
+  });
+  const zBase = Math.min(...R.map((p) => zG(p[0], p[1]))) + (o.eave || 2.6), tp = Math.tan(((o.pitch || 30) * Math.PI) / 180),
+    zTop = o.ridge ? Math.min(...R.map((p) => zG(p[0], p[1]))) + o.ridge : 1 / 0;
+  let low = null;
+  "pult" === form && (low = E.slice().sort((a, b) => b.L - a.L)[0]);
+  return (x, y) => {
+    if ("flatt" === form) return zBase;
+    let d;
+    if (low) {
+      const dx = low.b[0] - low.a[0], dy = low.b[1] - low.a[1];
+      d = Math.abs(dy * (x - low.a[0]) - dx * (y - low.a[1])) / (low.L || 1);
+    } else {
+      d = 1 / 0;
+      E.forEach((e, i) => inc[i] && (d = Math.min(d, segDist([x, y], e.a, e.b))));
+      d === 1 / 0 && (d = 0);
+    }
+    return Math.min(zTop, zBase + tp * d);
+  };
+}
+const H_bkey = (b) => {
+  const R = P2(b.g)[0][0];
+  return Math.round(R.reduce((s2, p) => s2 + p[0], 0) / R.length) + "_" + Math.round(R.reduce((s2, p) => s2 + p[1], 0) / R.length);
+};
+const H_FORMS = { auto: "Fra laserdata", saltak: "Saltak", tvers: "Saltak, møne på tvers", valm: "Valmtak", pult: "Pulttak", flatt: "Flatt tak" };
+
 // ---------- deler av huset som er nyere enn laserdataene ----------
 // Kartomrisset (FKB) oppdateres oftere enn laserskanningen. Der omrisset har bygg, men laserdataene bare viser bakke,
 // lager vi høyder for et saltak med samme takfot og takvinkel som resten av huset, langs delens lengste retning.
@@ -1096,8 +1187,10 @@ function H_fillMissing(b, G, zS, zG) {
     const pts = reg, th = rfAxis(pts), c = Math.cos(th), s2 = Math.sin(th);
     const us = pts.map((p) => p[0] * c + p[1] * s2), vs = pts.map((p) => -p[0] * s2 + p[1] * c);
     let u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs);
-    // mønet går langs den lengste siden
-    const along = u1 - u0 >= v1 - v0;
+    // mønet: retning fra flyfotoet hvis det er tydelig, ellers langs den lengste siden
+    let along = u1 - u0 >= v1 - v0;
+    const fa = H_fotoAxis(pts);
+    fa && (along = "u" === fa.along);
     parts.push({ f, A, c, s: s2, u0, u1, v0, v1, along, bb: turf.bbox(f) });
   });
   if (!parts.length) return null;
@@ -1136,15 +1229,24 @@ bldMesh = function (b, zG, zS) {
           const v = H_at(G, x, y, G.s);
           return v == v ? v + off : zS ? zS(x, y) : NaN;
         };
-        // deler som er bygget etter laserskanningen
+        // egne mål for taket overstyrer laserdata
+        const ovr = (H_set().ovr || {})[H_bkey(b)];
         let fill = null;
-        try {
-          fill = H_fillMissing(b, G, zHR, zG);
-        } catch (e) {}
-        fill && (zHR = fill.zS2);
+        if (ovr && ovr.form && "auto" !== ovr.form) {
+          const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1)));
+          zHR = H_synthZ(ringR, zG, ovr);
+        } else {
+          // deler som er bygget etter laserskanningen
+          try {
+            fill = H_fillMissing(b, G, zHR, zG);
+          } catch (e) {}
+          fill && (zHR = fill.zS2);
+        }
         const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
         if (me) {
           fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share));
+          ovr && ovr.form && "auto" !== ovr.form && ((me.hus.metode = "egne"), (me.hus.ovr = ovr), (me.hus.nyere = 0));
+          me.hus.key = H_bkey(b);
           b._hus = me.hus;
           return me;
         }
@@ -1375,7 +1477,7 @@ function H_factsHTML() {
     .sort((a, b) => b.area - a.area)
     .map((b) => {
       const h = b._hus;
-      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<br><span>${h.metode === "data" ? "Takflatene er målt direkte i laserdata" : "Takform tilpasset laserdata"}, avvik ca. ${fmt(100 * h.avvik)} cm. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset.` : ""}</span></div>`;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset og flyfotoet.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
     })
     .join("");
   return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
@@ -1405,7 +1507,41 @@ function H_wireFacts() {
   ch("hsClad", "clad");
   ch("hsRoof", "roof");
   ch("hsOv", "ov", !0);
+  document.querySelectorAll(".hsEd").forEach((btn) => (btn.onclick = () => H_editForm(btn.dataset.hk)));
   $("#hs3d") && ($("#hs3d").onclick = () => (setView("3d"), setTimeout(() => R3 && R3.focusHouse && R3.focusHouse(), 300)));
+}
+
+function H_editForm(k) {
+  const box = document.querySelector(`.hsForm[data-hf="${CSS.escape(k)}"]`);
+  if (!box) return;
+  if (!box.hidden) return void (box.hidden = !0);
+  const S = H_set(), o = (S.ovr || {})[k] || {}, b = D.F.bygg.find((x) => H_own(x) && x._hus && x._hus.key === k), h = (b && b._hus) || {};
+  box.hidden = !1;
+  box.innerHTML = `<div class="hset" style="margin-top:8px">
+    <label>Takform<select data-f="form">${Object.entries(H_FORMS).map(([v, t]) => `<option value="${v}" ${(o.form || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <label>Takvinkel (°)<input type="number" data-f="pitch" min="0" max="60" step="1" value="${o.pitch ?? (h.pitch && h.pitch[0]) ?? 30}"></label>
+    <label>Takfot over terreng (m)<input type="number" data-f="eave" min="1.8" max="15" step="0.1" value="${o.eave ?? (h.eave ? h.eave.toFixed(1) : 2.6)}"></label>
+    <label>Møne over terreng (m), valgfritt<input type="number" data-f="ridge" min="2" max="25" step="0.1" value="${o.ridge ?? ""}" placeholder="ingen grense"></label></div>
+    <p class="msub" style="margin:2px 0 8px">Mål fra tegninger eller oppmåling gir riktigst modell. Saltak følger husets fløyer, med gavl i endene.</p>
+    <div style="display:flex;gap:8px"><button class="btn sm dark hsOk">Bruk målene</button><button class="btn sm quiet hsAuto">Tilbake til laserdata</button></div>`;
+  const save = (val) => {
+    const S2 = H_set();
+    S2.ovr = S2.ovr || {};
+    val ? (S2.ovr[k] = val) : delete S2.ovr[k];
+    H_store.set(H_key(), S2);
+    (D.F.bygg || []).forEach((x) => delete x._hus);
+    R3 ? init3D() : 0;
+    H_compute();
+    H_renderFacts();
+    toast(val ? "Taket er laget ut fra målene dine" : "Taket følger laserdata igjen");
+  };
+  box.querySelector(".hsOk").onclick = () => {
+    const g = (f) => box.querySelector(`[data-f="${f}"]`).value;
+    const form = g("form");
+    if ("auto" === form) return save(null);
+    save({ form, pitch: +g("pitch") || 30, eave: +g("eave") || 2.6, ridge: g("ridge") ? +g("ridge") : null });
+  };
+  box.querySelector(".hsAuto").onclick = () => save(null);
 }
 function H_renderFacts() {
   let el = $("#husFacts");
@@ -1453,7 +1589,7 @@ function H_pane(tries = 0) {
     st.id = "modCssH";
     st.textContent = `.husf{margin:18px 0 6px}.husf .hf{font-size:13.5px;padding:7px 0;border-bottom:1px solid var(--line)}.husf .hf span{color:var(--muted);font-size:12.5px}
 .hset{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 6px}.hset label{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--muted)}
-.hset select{font:inherit;font-size:13.5px;color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:#fff}@media print{.hset,#hs3d{display:none}}`;
+.hset select,.hset input{font:inherit;font-size:13.5px;color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;background:#fff}@media print{.hset,#hs3d{display:none}}`;
     document.head.appendChild(st);
   }
   // byggene kan ha blitt byttet ut (justert mot laserdata): regn ut på nytt
@@ -1463,8 +1599,12 @@ function H_pane(tries = 0) {
   anchor && !$("#husFacts") && anchor.insertAdjacentHTML("afterend", H_factsHTML() || '<div id="husFacts"></div>');
   H_wireFacts();
   if (D._hr === undefined) {
-    H_load().then((G) => {
+    H_load().then(async (G) => {
       if (!G) return H_renderFacts();
+      try {
+        await H_fotoPrep();
+      } catch (e) {}
+      (D.F.bygg || []).forEach((x) => delete x._hus);
       H_compute();
       H_renderFacts();
       const d0 = D;
