@@ -1108,12 +1108,16 @@ function H_synthZ(R, zG, o) {
   };
   const end = E.map((e, i) => conv(i) && conv((i + 1) % n));
   const form = o.form || "saltak";
+  // møneretning: husets hovedakse (eller på tvers); endevegger på tvers av mønet blir gavler
+  let th = rfAxis(R);
+  "tvers" === form && (th += Math.PI / 2);
   const inc = E.map((e, i) => {
-    if ("valm" === form) return !0;
-    const L0 = E[(i - 1 + n) % n].L, L1 = E[(i + 1) % n].L;
-    if ("saltak" === form) return !(end[i] && e.L < L0 && e.L < L1);
-    if ("tvers" === form) return !(end[i] && e.L > L0 && e.L > L1);
-    return !0;
+    if ("valm" === form || "pult" === form || "flatt" === form) return !0;
+    const ang = Math.atan2(e.b[1] - e.a[1], e.b[0] - e.a[0]);
+    let dd = Math.abs((((ang - th) * 180) / Math.PI) % 180);
+    dd > 90 && (dd = 180 - dd);
+    // på tvers av mønet (mer enn 55°) og med to utadgående hjørner = gavl
+    return !(dd > 55 && end[i]);
   });
   const zBase = Math.min(...R.map((p) => zG(p[0], p[1]))) + (o.eave || 2.6), tp = Math.tan(((o.pitch || 30) * Math.PI) / 180),
     zTop = o.ridge ? Math.min(...R.map((p) => zG(p[0], p[1]))) + o.ridge : 1 / 0;
@@ -1226,6 +1230,7 @@ bldMesh = function (b, zG, zS) {
         const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), me = H_mesh(b, zG, H_synthZ(ringR, zG, ovr0), 6);
         if (me) {
           me.hus.metode = "egne";
+          me.hus.type = H_FORMS[ovr0.form].toLowerCase();
           me.hus.ovr = ovr0;
           me.hus.key = H_bkey(b);
           b._hus = me.hus;
@@ -1263,7 +1268,7 @@ bldMesh = function (b, zG, zS) {
         const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
         if (me) {
           fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share));
-          ovr && ovr.form && "auto" !== ovr.form && ((me.hus.metode = "egne"), (me.hus.ovr = ovr), (me.hus.nyere = 0));
+          ovr && ovr.form && "auto" !== ovr.form && ((me.hus.metode = "egne"), (me.hus.ovr = ovr), (me.hus.nyere = 0), (me.hus.type = H_FORMS[ovr.form].toLowerCase()));
           me.hus.key = H_bkey(b);
           b._hus = me.hus;
           return me;
