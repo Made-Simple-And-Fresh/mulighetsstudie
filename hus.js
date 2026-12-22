@@ -1221,6 +1221,196 @@ function H_fillMissing(b, G, zS, zG) {
 }
 
 // ---------- kobling mot app.js: alle bygg på tomta går via det detaljerte huset ----------
+
+// ---------- kommunekartet (FKB-Bygning): takkanter og mønelinjer ----------
+// Kartverkets FKB-WMS «bygningsavgrensning» tegner takkanter svart og mønelinjer grått. Kartet oppdateres fra
+// flyfoto oftere enn laserdataene, så møneretning og plassering er riktig også for nyere tilbygg.
+const FKB_LINES = "https://wms.geonorge.no/skwms1/wms.fkb";
+async function H_fkbPrep() {
+  if (!D || !D.F || !D.F.bygg) return null;
+  if (D._fkb !== undefined) return D._fkb;
+  const own = D.F.bygg.filter(H_own);
+  if (!own.length) return null;
+  D._fkb = null;
+  const P = own.flatMap((b) => P2(b.g).flat(2)),
+    pad = 6,
+    x0 = Math.floor(Math.min(...P.map((p) => p[0])) - pad),
+    x1 = Math.ceil(Math.max(...P.map((p) => p[0])) + pad),
+    y0 = Math.floor(Math.min(...P.map((p) => p[1])) - pad),
+    y1 = Math.ceil(Math.max(...P.map((p) => p[1])) + pad);
+  const res = Math.max(0.06, Math.max(x1 - x0, y1 - y0) / 2400),
+    W = Math.round((x1 - x0) / res),
+    H = Math.round((y1 - y0) / res),
+    u = FKB_LINES + "?" + new URLSearchParams({ service: "WMS", version: "1.3.0", request: "GetMap", layers: "bygningsavgrensning", styles: "", crs: "EPSG:25833", bbox: [x0 + O[0], y0 + O[1], x1 + O[0], y1 + O[1]].join(","), width: W, height: H, format: "image/png", transparent: "true" });
+  try {
+    const im = new Image();
+    im.crossOrigin = "anonymous";
+    im.src = u;
+    await Promise.race([im.decode(), new Promise((_, rej) => setTimeout(() => rej("tid"), 20000))]);
+    const c = document.createElement("canvas");
+    c.width = W;
+    c.height = H;
+    const cx = c.getContext("2d");
+    cx.drawImage(im, 0, 0);
+    const d = cx.getImageData(0, 0, W, H).data, grey = [];
+    let dark = 0;
+    for (let j = 0; j < H; j++)
+      for (let i = 0; i < W; i++) {
+        const k = 4 * (j * W + i), r = d[k];
+        if (d[k + 3] < 100) continue;
+        if (r < 35) dark++;
+        else if (r <= 140 && Math.abs(r - d[k + 1]) < 12 && Math.abs(r - d[k + 2]) < 12) grey.push([x0 + (i + 0.5) * res, y1 - (j + 0.5) * res]);
+      }
+    D._fkb = { segs: H_fkbSegs(grey, res), dark, res, n: grey.length };
+  } catch (e) {
+    console.warn("Kommunekartet (FKB) svarte ikke", e);
+  }
+  return D._fkb;
+}
+// rette linjestykker i de grå pikslene (RANSAC, fast frø så resultatet blir likt hver gang)
+function H_fkbSegs(P, res) {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647),
+    tol = Math.max(0.09, 1.3 * res), out = [];
+  let pts = P.slice();
+  for (let it = 0; it < 40 && pts.length > 12; it++) {
+    let best = null;
+    for (let k = 0; k < 500; k++) {
+      const a = pts[(rnd() * pts.length) | 0], b = pts[(rnd() * pts.length) | 0], L0 = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L0 < 0.8) continue;
+      const nx = -(b[1] - a[1]) / L0, ny = (b[0] - a[0]) / L0;
+      let c = 0;
+      for (const p of pts) Math.abs((p[0] - a[0]) * nx + (p[1] - a[1]) * ny) < tol && c++;
+      (!best || c > best.c) && (best = { a, nx, ny, c });
+    }
+    if (!best || best.c < 12) break;
+    // inliere langs linja, delt opp der det er hull
+    const tx = best.ny, ty = -best.nx, IN = [];
+    pts.forEach((p, idx) => {
+      Math.abs((p[0] - best.a[0]) * best.nx + (p[1] - best.a[1]) * best.ny) < tol && IN.push({ p, idx, u: (p[0] - best.a[0]) * tx + (p[1] - best.a[1]) * ty });
+    });
+    IN.sort((a, b) => a.u - b.u);
+    const runs = [];
+    let cur = [IN[0]];
+    for (let i = 1; i < IN.length; i++) IN[i].u - IN[i - 1].u > 0.45 ? (runs.push(cur), (cur = [IN[i]])) : cur.push(IN[i]);
+    runs.push(cur);
+    const used = new Set();
+    let got = 0;
+    runs.forEach((r) => {
+      const len = r[r.length - 1].u - r[0].u;
+      if (len < 1.4 || r.length < (0.6 * len) / res) return;
+      // finjuster retningen (PCA)
+      const mx = r.reduce((s, q) => s + q.p[0], 0) / r.length, my = r.reduce((s, q) => s + q.p[1], 0) / r.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      r.forEach((q) => {
+        const dx = q.p[0] - mx, dy = q.p[1] - my;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+      });
+      const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), ux = Math.cos(th), uy = Math.sin(th);
+      let lo = 1 / 0, hi = -1 / 0;
+      r.forEach((q) => {
+        const s = (q.p[0] - mx) * ux + (q.p[1] - my) * uy;
+        s < lo && (lo = s);
+        s > hi && (hi = s);
+        used.add(q.idx);
+      });
+      out.push({ a: [mx + lo * ux, my + lo * uy], b: [mx + hi * ux, my + hi * uy], L: hi - lo });
+      got++;
+    });
+    // ingen gode stykker på denne linja: fjern likevel pikslene så vi ikke prøver samme linje igjen
+    got || IN.forEach((q) => used.add(q.idx));
+    pts = pts.filter((_, i) => !used.has(i));
+  }
+  return out;
+}
+// avstand fra p langs retning d til omrisset
+function H_ray(p, d, R) {
+  let best = 1 / 0;
+  for (let i = 0; i < R.length; i++) {
+    const a = R[i], b = R[(i + 1) % R.length], ex = b[0] - a[0], ey = b[1] - a[1], den = d[0] * ey - d[1] * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / den, s = ((a[0] - p[0]) * d[1] - (a[1] - p[1]) * d[0]) / den;
+    t > 1e-6 && s >= -1e-6 && s <= 1 + 1e-6 && t < best && (best = t);
+  }
+  return best;
+}
+// takflater ut fra mønelinjene i kommunekartet. zM: målt overflate (laserdata) der den finnes
+function H_fkbRoof(R, zG, zM) {
+  const F = D._fkb;
+  if (!F || !F.segs.length) return null;
+  const near = (p) => H_pipR(p, R) || H_edgeDist(p, R) < 0.8,
+    ax = rfAxis(R),
+    rel = (p) => (zM ? zM(p[0], p[1]) - zG(p[0], p[1]) : NaN),
+    zBase = Math.min(...R.map((p) => zG(p[0], p[1])));
+  const RG = [];
+  F.segs.forEach((s) => {
+    if (s.L < 1.5 || !near(s.a) || !near(s.b) || !H_pipR([(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2], R)) return;
+    // bare linjer langs eller på tvers av husets akser er møner (skrå linjer er grater og kilrenner)
+    let dd = (((Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0]) - ax) * 180) / Math.PI) % 90;
+    dd < 0 && (dd += 90);
+    if (Math.min(dd, 90 - dd) > 14) return;
+    const tx = (s.b[0] - s.a[0]) / s.L, ty = (s.b[1] - s.a[1]) / s.L;
+    let a = s.a.slice(), b = s.b.slice();
+    // møner som slutter like før veggen går helt ut til gavlen
+    const ea = H_ray(a, [-tx, -ty], R), eb = H_ray(b, [tx, ty], R);
+    ea < 1.2 && ((a = [a[0] - tx * ea, a[1] - ty * ea]));
+    eb < 1.2 && ((b = [b[0] + tx * eb, b[1] + ty * eb]));
+    const L2 = Math.hypot(b[0] - a[0], b[1] - a[1]), ws = [[], []];
+    for (let k = 1; k <= 5; k++) {
+      const p = [a[0] + ((b[0] - a[0]) * k) / 6, a[1] + ((b[1] - a[1]) * k) / 6];
+      ws[0].push(H_ray(p, [-ty, tx], R));
+      ws[1].push(H_ray(p, [ty, -tx], R));
+    }
+    const med = (v) => v.filter(isFinite).sort((x, y) => x - y)[Math.floor(v.filter(isFinite).length / 2)];
+    const w = Math.max(med(ws[0]) || 0, med(ws[1]) || 0);
+    if (!(w > 0.8)) return;
+    // høyder fra laserdata langs mønet og ved takfoten
+    const zr = [], ze = [];
+    for (let s2 = 0.3; s2 < L2 - 0.3; s2 += 0.4) {
+      const p = [a[0] + tx * s2, a[1] + ty * s2], v = rel(p);
+      v > 1.5 && zr.push(zM(p[0], p[1]));
+      [1, -1].forEach((sg) => {
+        const q = [p[0] - sg * ty * (w - 0.5), p[1] + sg * tx * (w - 0.5)];
+        H_pipR(q, R) && rel(q) > 1.2 && ze.push(zM(q[0], q[1]));
+      });
+    }
+    const pct = (v, f) => v.slice().sort((x, y) => x - y)[Math.min(v.length - 1, Math.floor(f * v.length))];
+    let Zr = zr.length >= 4 ? pct(zr, 0.8) : NaN, pitch = NaN;
+    if (Zr == Zr && ze.length >= 4) {
+      const Ze = pct(ze, 0.5);
+      pitch = (Math.atan2(Zr - Ze, w - 0.5) * 180) / Math.PI;
+      (pitch < 8 || pitch > 55) && (pitch = NaN);
+    }
+    RG.push({ a, b, L: L2, tx, ty, w, Zr, pitch });
+  });
+  if (!RG.length) return null;
+  // takvinkel og takfot: målt der laserdata finnes, ellers fra resten av huset (eller vanlige verdier)
+  const mp = RG.filter((r) => r.pitch == r.pitch).map((r) => r.pitch).sort((x, y) => x - y),
+    pDef = mp.length ? mp[Math.floor(mp.length / 2)] : 27,
+    eRel = RG.filter((r) => r.Zr == r.Zr).map((r) => r.Zr - zBase - Math.tan(((r.pitch == r.pitch ? r.pitch : pDef) * Math.PI) / 180) * r.w).sort((x, y) => x - y),
+    eDef = Math.max(2.3, eRel.length ? eRel[Math.floor(eRel.length / 2)] : 2.6);
+  RG.forEach((r) => {
+    r.pitch == r.pitch || (r.pitch = pDef);
+    r.tp = Math.tan((r.pitch * Math.PI) / 180);
+    r.est = !(r.Zr == r.Zr);
+    r.est && (r.Zr = zBase + eDef + r.tp * r.w);
+  });
+  const zFloor = zBase + eDef - 0.4;
+  const z = (x, y) => {
+    let m = zFloor;
+    for (const r of RG) {
+      const dx = x - r.a[0], dy = y - r.a[1], u = dx * r.tx + dy * r.ty, v = Math.abs(-dx * r.ty + dy * r.tx),
+        d = Math.max(v, -u, u - r.L);
+      m = Math.max(m, r.Zr - r.tp * d);
+    }
+    return m;
+  };
+  const measured = RG.filter((r) => !r.est).length;
+  return { z, n: RG.length, measured, pitch: Math.round(pDef), eave: eDef, mae: zM && measured ? H_mae(R, z, zM, zG) : null };
+}
+
 const H_orig = { bldMesh, add3DBuildings, paneize, bsakHTML };
 bldMesh = function (b, zG, zS) {
   // egne mål virker også uten de detaljerte laserdataene (f.eks. når høydedata.no er nede)
@@ -1233,6 +1423,20 @@ bldMesh = function (b, zG, zS) {
           me.hus.metode = "egne";
           me.hus.type = H_FORMS[ovr0.form].toLowerCase();
           me.hus.ovr = ovr0;
+          me.hus.key = H_bkey(b);
+          b._hus = me.hus;
+          return me;
+        }
+      } catch (e) {
+        console.warn(e);
+      }
+    } else if (D._fkb) {
+      // uten laserdata: takform fra kommunekartet, høyder anslått
+      try {
+        const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), fk = H_fkbRoof(ringR, zG, null), me = fk && H_mesh(b, zG, fk.z, 6);
+        if (me) {
+          me.hus.metode = "kart";
+          me.hus.kart = { n: fk.n, measured: 0 };
           me.hus.key = H_bkey(b);
           b._hus = me.hus;
           return me;
@@ -1255,19 +1459,27 @@ bldMesh = function (b, zG, zS) {
         };
         // egne mål for taket overstyrer laserdata
         const ovr = (H_set().ovr || {})[H_bkey(b)];
-        let fill = null;
+        let fill = null, kart = null;
         if (ovr && ovr.form && "auto" !== ovr.form) {
           const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1)));
           zHR = H_synthZ(ringR, zG, ovr);
         } else {
           // deler som er bygget etter laserskanningen
+          const zRaw = zHR;
           try {
             fill = H_fillMissing(b, G, zHR, zG);
           } catch (e) {}
           fill && (zHR = fill.zS2);
+          // kommunekartet har mønelinjene: bruk dem når laserdataene mangler deler av huset, eller når de passer godt
+          try {
+            const fk = H_fkbRoof(H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), zG, zRaw), sh = fill ? fill.share : 0;
+            fk && (sh > 0.05 || !fk.measured || (fk.mae != null && fk.mae < 0.3)) && ((zHR = fk.z), (kart = fk));
+          } catch (e) {
+            console.warn("Kommunekart-tak feilet", e);
+          }
           // stor del mangler i laserdataene: hele huset som rent saltak, møneretning fra flyfotoet,
           // takfot og takvinkel fra delen laserdataene dekker
-          if (fill && fill.share > 0.15) {
+          if (!kart && fill && fill.share > 0.15) {
             const ringR = H_regular(H_ccw(P2(b.g)[0][0].slice(0, -1))), fa = H_fotoAxis(ringR);
             zHR = H_synthZ(ringR, zG, { form: fa && "v" === fa.along ? "tvers" : "saltak", pitch: Math.round(fill.pitchDeg), eave: +fill.eaveRel.toFixed(1) });
             fill.whole = fa ? "flyfoto" : "lengste side";
@@ -1276,6 +1488,7 @@ bldMesh = function (b, zG, zS) {
         const ar = b.area || Geo.area(b.g), hd = b.h || (b.lev ? 3 * b.lev : 6), me = H_mesh(b, zG, zHR, Math.min(hd, ar < 40 ? 3.6 : 7.5));
         if (me) {
           fill && ((me.hus.nyere = fill.missA), (me.hus.nyereShare = fill.share), fill.whole && ((me.hus.metode = "anslatt"), (me.hus.retning = fill.whole)));
+          kart && ((me.hus.metode = "kart"), (me.hus.kart = { n: kart.n, measured: kart.measured, mae: kart.mae }), kart.mae != null && (me.hus.avvik = kart.mae));
           ovr && ovr.form && "auto" !== ovr.form && ((me.hus.metode = "egne"), (me.hus.ovr = ovr), (me.hus.nyere = 0), (me.hus.type = H_FORMS[ovr.form].toLowerCase()));
           me.hus.key = H_bkey(b);
           b._hus = me.hus;
@@ -1512,7 +1725,7 @@ function H_factsHTML() {
     .sort((a, b) => b.area - a.area)
     .map((b) => {
       const h = b._hus;
-      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.stub ? "Høydedata.no svarte ikke, så huset vises enkelt. Legg inn mål under «Juster tak», eller last siden på nytt senere" : h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "anslatt" ? `Laserdataene er eldre enn deler av huset, så taket er anslått: møneretning fra ${h.retning === "flyfoto" ? "flyfotoet" : "husets lengste side"}, takfot og takvinkel fra den delen laserdataene dekker. Bruk «Juster tak» med mål fra tegningene for et sikkert resultat` : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}${h.stub ? "" : `. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng`}${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere && h.metode !== "anslatt" ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er anslått ut fra resten av huset og flyfotoet.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
+      return `<div class="hf"><b>${fmt(b.area)} m² bygg</b> · ${esc(h.type || "tak")}${h.pitch.length ? ", ca. " + [...new Set(h.pitch)].join("/") + "°" : ""}<button class="ib hsEd" data-hk="${esc(h.key || "")}" style="float:right">Juster tak</button><br><span>${h.stub ? "Høydedata.no svarte ikke, så huset vises enkelt. Legg inn mål under «Juster tak», eller last siden på nytt senere" : h.metode === "egne" ? "Taket er laget ut fra dine mål" : h.metode === "kart" ? `Møneretning og takform fra kommunekartet (FKB-Bygning)${h.kart && h.kart.measured ? `, høyder fra laserdata${h.avvik != null ? ", avvik ca. " + fmt(100 * h.avvik) + " cm" : ""}` : ", høyder anslått. Bruk «Juster tak» med mål fra tegningene for sikre høyder"}` : h.metode === "anslatt" ? `Laserdataene er eldre enn deler av huset, så taket er anslått: møneretning fra ${h.retning === "flyfoto" ? "flyfotoet" : "husets lengste side"}, takfot og takvinkel fra den delen laserdataene dekker. Bruk «Juster tak» med mål fra tegningene for et sikkert resultat` : h.metode === "data" ? "Takflatene er målt direkte i laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm" : "Takform tilpasset laserdata, avvik ca. " + fmt(100 * h.avvik) + " cm"}${h.stub ? "" : `. Takfot ca. ${fm1(h.eave)} m og ${h.pitch.length ? "møne" : "høyeste tak"} ca. ${fm1(h.ridge)} m over laveste terreng`}${h.pipes ? `, ${h.pipes} pipe${h.pipes > 1 ? "r" : ""}` : ""}${h.arker ? `, ${h.arker} ark${h.arker > 1 ? "er" : ""}` : ""}${h.floorOver > 0.6 ? `, grunnmur opp til ca. ${fm1(h.floorOver)} m` : ""}.${h.guess ? " Laserdata dekket lite av taket, så formen er anslått." : ""}${h.nyere && h.metode !== "anslatt" ? ` Ca. ${fmt(h.nyere)} m² av bygget finnes ikke i laserdataene (bygget senere), så taket der er ${h.metode === "kart" ? "tegnet ut fra mønelinjene i kommunekartet" : "anslått ut fra resten av huset og flyfotoet"}.` : ""}</span><div class="hsForm" data-hf="${esc(h.key || "")}" hidden></div></div>`;
     })
     .join("");
   return `<div id="husFacts" class="husf"><h3 class="dlh" style="margin-bottom:4px">Huset på tomta i 3D</h3>
@@ -1592,7 +1805,7 @@ function H_renderFacts() {
 }
 // beregn husene (uten 3D) så tallene kan vises i panelet med en gang
 function H_compute() {
-  if (!D._hr && !Object.keys(H_set().ovr || {}).length) return;
+  if (!D._hr && !Object.keys(H_set().ovr || {}).length && !(D._fkb && D._fkb.segs.length)) return;
   const d = 0, zG = (x, y) => zAt(x, y);
   D.F.bygg.filter(H_own).forEach((b) => {
     if (b._hus && !b._hus.stub) return;
@@ -1641,10 +1854,18 @@ function H_pane(tries = 0) {
         const d0 = D;
         D._hrTry = (D._hrTry || 0) + 1;
         D._hrTry <= 2 && D._hr === null && setTimeout(() => D === d0 && ((D._hr = undefined), H_pane()), 6000 * D._hrTry);
+        // takform fra kommunekartet også uten laserdata
+        H_fkbPrep().then((f) => {
+          if (D !== d0 || !f || !f.segs.length || D._hr) return;
+          (D.F.bygg || []).forEach((x) => H_own(x) && delete x._hus);
+          H_compute();
+          H_renderFacts();
+          R3 && init3D();
+        });
         return H_renderFacts();
       }
       try {
-        await H_fotoPrep();
+        await Promise.all([H_fotoPrep(), H_fkbPrep()]);
       } catch (e) {}
       (D.F.bygg || []).forEach((x) => delete x._hus);
       H_compute();
